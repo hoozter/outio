@@ -27,4 +27,4 @@ Outio supports native Sonos groups and compatible AirPlay and DLNA receivers. Go
 
 This is an early release. If something goes wrong, [open an issue](https://github.com/hoozter/outio/issues) or email [hello@hoozter.com](mailto:hello@hoozter.com). Include your Android version, speaker model, connection method, and the steps that reproduce the problem.
 
-Outio is made by [Hoozter](https://hoozter.com/).
+Outio is made by [hoozter](https://hoozter.com/).

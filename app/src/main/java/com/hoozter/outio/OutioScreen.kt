@@ -146,7 +146,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Cast audio from your phone over Wi-Fi to Sonos, AirPlay, DLNA, and Google Cast devices.")
-                Text("Developed by Hoozter\nVersion ${BuildConfig.VERSION_NAME}")
+                Text("Developed by hoozter\nVersion ${BuildConfig.VERSION_NAME}")
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },

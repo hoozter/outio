@@ -6,7 +6,7 @@
 | --- | --- |
 | App name | Outio |
 | Package name | com.hoozter.outio |
-| Developer | Hoozter |
+| Developer | hoozter |
 | Category | Music & Audio |
 | Default language | English (United States) |
 | Price | Free |
@@ -30,7 +30,7 @@ Use the Cast delay test to measure how long audio takes to reach your speaker an
 
 Outio requires Android 10 or later. Some apps block audio capture, so playback support depends on the source app as well as the receiver.
 
-Outio is an early release by Hoozter. If you run into a problem, report it at github.com/hoozter/outio/issues or email hello@hoozter.com. Include your Android version, speaker model, and connection method.
+Outio is an early release by hoozter. If you run into a problem, report it at github.com/hoozter/outio/issues or email hello@hoozter.com. Include your Android version, speaker model, and connection method.
 
 ## Release notes
 

@@ -12,8 +12,8 @@ android {
         applicationId = "com.hoozter.outio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.2.12"
+        versionCode = 16
+        versionName = "0.2.13"
     }
 
     buildFeatures {
