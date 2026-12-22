@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+.idea/
+local.properties
+**/build/
+dist/
+/.codex-attachments/
+/.evidence/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pass
+*.key
+*.pepk

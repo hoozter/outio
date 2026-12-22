@@ -1,0 +1,5 @@
+<resources>
+    <color name="outio_background">#F8F5FF</color>
+    <color name="outio_launcher_background">#6148E9</color>
+    <color name="outio_wordmark">@color/outio_launcher_background</color>
+</resources>
