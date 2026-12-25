@@ -15,15 +15,14 @@ internal class SonosSession(
 
     suspend fun configure(selection: List<String>, coordinator: String, journal: Boolean): SonosGroup {
         val target = room(coordinator)
+        val selected = selection.toSet()
         move(target, null, journal, onlyIfFollower = true)
-        val excluded = group(target).members - selection.toSet()
+        val excluded = group(target).members - selected
         for (id in excluded) move(room(id), null, journal)
         for (id in selection) {
             if (id != coordinator) move(room(id), target, journal)
         }
-        val confirmed = group(target)
-        check(confirmed.members == selection.toSet()) { "Sonos did not apply the room selection" }
-        return confirmed
+        return awaitGroup(target, SonosGroup(coordinator, selected))
     }
 
     fun playback(group: SonosGroup, stream: LiveWavServer) {
@@ -31,7 +30,7 @@ internal class SonosSession(
         val file = requireNotNull(preferences.pending)
         preferences.pending = file.copy(coordinators = file.coordinators + target.id)
         stream.awaitFreshConnection(target.address)
-        sonos.stream(target, stream.uri)
+        sonos.stream(target, stream.uri, CAST_STREAM_LABEL)
         try {
             sonos.play(target)
         } catch (_: java.net.SocketTimeoutException) {
@@ -71,9 +70,10 @@ internal class SonosSession(
         awaitGroup(room, after)
     }
 
-    private suspend fun awaitGroup(room: Room, expected: SonosGroup) {
+    private suspend fun awaitGroup(room: Room, expected: SonosGroup): SonosGroup {
         repeat(8) {
-            if (group(room) == expected) return
+            val current = group(room)
+            if (current == expected) return current
             delay(200)
         }
         error("Sonos group membership did not update for ${room.name}")

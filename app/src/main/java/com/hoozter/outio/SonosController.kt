@@ -37,7 +37,8 @@ class SonosController(private val link: WifiLink) {
                     val address = InetAddress.getByName(host)
                     if (address is Inet4Address && link.permits(address) && location.isSonosDescription()) {
                         val name = member.getAttribute("ZoneName")
-                        members[id] = SonosMember(Room(id, name, "", address), location.rawPath)
+                        val stereoPair = isSonosStereoPair(id, member.getAttribute("ChannelMapSet"))
+                        members[id] = SonosMember(Room(id, name, "", address, stereoPair = stereoPair), location.rawPath)
                     }
                 }
                 id
@@ -51,7 +52,8 @@ class SonosController(private val link: WifiLink) {
     fun standalone(room: Room) = transport(room, "BecomeCoordinatorOfStandaloneGroup")
 
     fun join(room: Room, coordinator: Room) = setUri(room, "x-rincon:${coordinator.id}")
-    fun stream(room: Room, uri: String) = setUri(room, uri, METADATA)
+    fun stream(room: Room, uri: String, title: String) = setUri(room, uri,
+        """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="-1" parentID="-1" restricted="true"><dc:title>${escape(title)}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class></item></DIDL-Lite>""")
 
     internal fun setUri(room: Room, uri: String, metadata: String = "") =
         transport(room, "SetAVTransportURI", "CurrentURI" to uri, "CurrentURIMetaData" to metadata)
@@ -85,7 +87,16 @@ class SonosController(private val link: WifiLink) {
 
     companion object {
         private val IPV4 = Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
-        private const val METADATA = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="-1" parentID="-1" restricted="true"><dc:title>Phone Audio</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class></item></DIDL-Lite>"""
 
     }
+}
+
+internal fun isSonosStereoPair(room: String, channelMap: String): Boolean {
+    val channels = channelMap.split(';').mapNotNull { entry ->
+        val (id, mapping) = entry.split(':', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+        if (!id.startsWith("RINCON_")) return@mapNotNull null
+        id to mapping.split(',').toSet().singleOrNull()
+    }.toMap()
+    return channels[room] in setOf("LF", "RF") &&
+        channels.values.count { it == "LF" } == 1 && channels.values.count { it == "RF" } == 1
 }

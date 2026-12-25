@@ -17,6 +17,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
     private var testAction: String? = null
+    private var testRoom: String? = null
+    private var testProfile: String? = null
     private val outio get() = (application as OutioApplication).outio
 
     private val sharing = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -24,11 +26,15 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == RESULT_OK && consent != null) {
             startForegroundService(Intent(this, AudioCastService::class.java)
                 .setAction(AudioCastService.START).putExtra(AudioCastService.CONSENT, consent)
-                .putExtra(AudioCastService.BENCHMARK, testAction))
+                .putExtra(AudioCastService.BENCHMARK, testAction)
+                .putExtra(AudioCastService.BENCHMARK_ROOM, testRoom)
+                .putExtra(AudioCastService.BENCHMARK_PROFILE, testProfile))
         } else {
             outio.message("Audio sharing was cancelled")
         }
         testAction = null
+        testRoom = null
+        testProfile = null
     }
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -42,8 +48,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         testAction = savedInstanceState?.getString(AudioCastService.BENCHMARK)
+        testRoom = savedInstanceState?.getString(AudioCastService.BENCHMARK_ROOM)
+        testProfile = savedInstanceState?.getString(AudioCastService.BENCHMARK_PROFILE)
         enableEdgeToEdge()
-        if (!outio.state.value.scanned) outio.scan()
         setContent {
             val state = outio.state.collectAsStateWithLifecycle().value
             OutioTheme {
@@ -52,14 +59,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        outio.onScreenVisibilityChanged(true)
+    }
+
+    override fun onStop() {
+        outio.onScreenVisibilityChanged(false)
+        super.onStop()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString(AudioCastService.BENCHMARK, testAction)
+        outState.putString(AudioCastService.BENCHMARK_ROOM, testRoom)
+        outState.putString(AudioCastService.BENCHMARK_PROFILE, testProfile)
         super.onSaveInstanceState(outState)
     }
 
-    private fun requestTest(action: String) {
-        if (outio.state.value.phase != CastPhase.Idle) return
+    private fun requestTest(room: String, action: String, profile: StreamProfile) {
+        val state = outio.state.value
+        if (state.phase != CastPhase.Idle || !state.online || state.benchmarkTarget(room) == null) return
+        testRoom = room
         testAction = action
+        testProfile = profile.name
         requestPermissionsForCast()
     }
 
@@ -69,11 +91,17 @@ class MainActivity : ComponentActivity() {
                 startService(Intent(this, AudioCastService::class.java).setAction(AudioCastService.STOP))
             }
             CastPhase.Stopping -> Unit
-            CastPhase.Idle -> {
-                testAction = null
-                requestPermissionsForCast()
-            }
+            CastPhase.Idle -> continueCast()
         }
+    }
+
+    private fun continueCast() {
+        val state = outio.state.value
+        if (state.phase != CastPhase.Idle || !state.online || state.selectable.isEmpty()) return
+        testAction = null
+        testRoom = null
+        testProfile = null
+        requestPermissionsForCast()
     }
 
     private fun requestPermissionsForCast() {

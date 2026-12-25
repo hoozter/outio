@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -31,6 +35,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -66,12 +71,19 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, onWifi: () -> Unit,
-                         onTest: (String) -> Unit) {
-    var advanced by rememberSaveable { mutableStateOf(false) }
+                         onTest: (String, String, StreamProfile) -> Unit) {
     var about by rememberSaveable { mutableStateOf(false) }
+    var sound by rememberSaveable { mutableStateOf(false) }
+    var delayTest by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     val sessionRooms = state.phase in setOf(CastPhase.Live, CastPhase.Changing, CastPhase.Stopping) &&
         state.active.isNotEmpty()
     val destinationIds = if (sessionRooms) state.active else state.selectable.toSet()
+    if (delayTest) {
+        val initialRoom = if (state.phase == CastPhase.Testing) state.benchmark?.receiver else destinationIds.singleOrNull()
+        DelayTestScreen(state, outio, initialRoom, onTest, onCast, onWifi) { delayTest = false }
+        return
+    }
     val confirmed = state.topology.groups.firstOrNull { it.members == destinationIds }
     val rooms = state.rooms.filter { it.id in destinationIds }
         .sortedBy { it.id != confirmed?.coordinator }
@@ -80,15 +92,17 @@ internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, on
         it.ids == destination.ids || it.rooms.size == 1 && it.rooms.single().id in destinationIds
     }
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+    Scaffold(containerColor = MaterialTheme.colorScheme.background, contentWindowInsets = WindowInsets.safeDrawing) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.widthIn(max = 570.dp).fillMaxWidth(),
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        OutioMenu(state.mutePhone, outio::mutePhone, { delayTest = true }, { about = true })
                         Box(Modifier.weight(1f)) {
                             OutioWordmark(108.dp)
                         }
@@ -96,7 +110,7 @@ internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, on
                     }
                 }
                 item(key = "cast-destination") {
-                    CastDestinationCard(destination, state, outio, onCast, onWifi)
+                    CastDestinationCard(destination, state, outio, onCast, onWifi) { sound = true }
                 }
                 items(available, key = { "room-${it.rooms.first().id}" }) { entry ->
                     if (entry.rooms.size > 1) {
@@ -108,33 +122,37 @@ internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, on
                         }
                     }
                 }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { advanced = !advanced }) {
-                            Text(if (advanced) "Hide advanced" else "Advanced")
-                        }
-                        TextButton(onClick = { about = true }) { Text("About") }
-                    }
-                }
-                if (advanced) {
-                    item(key = "phone-mute") {
-                        OutioCard {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Mute phone while casting", Modifier.weight(1f),
-                                    style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = state.mutePhone, onCheckedChange = outio::mutePhone,
-                                    modifier = Modifier.semantics { contentDescription = "Mute phone while casting" })
-                            }
-                        }
-                    }
-                    item(key = "cast-delay") {
-                        BenchmarkPanel(state, onTest, outio::chooseProtocol)
-                    }
-                }
             }
         }
     }
     if (about) AboutDialog { about = false }
+    if (sound && destination.rooms.isNotEmpty()) CastAudioDialog(state, outio, destination) { sound = false }
+}
+
+@Composable
+private fun OutioMenu(mutePhone: Boolean, onMute: (Boolean) -> Unit, onDelay: () -> Unit,
+                      onAbout: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(painterResource(R.drawable.ic_menu), contentDescription = "Menu")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Delay test") }, onClick = { open = false; onDelay() })
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            Text("Settings", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DropdownMenuItem(
+                text = { Text("Mute phone while casting") },
+                onClick = { onMute(!mutePhone) },
+                trailingIcon = { Switch(checked = mutePhone, onCheckedChange = null) },
+                modifier = Modifier.semantics {
+                    stateDescription = if (mutePhone) "On" else "Off"
+                }
+            )
+            DropdownMenuItem(text = { Text("About") }, onClick = { open = false; onAbout() })
+        }
+    }
 }
 
 @Composable
@@ -170,7 +188,7 @@ private fun OutioWordmark(width: Dp) {
 
 @Composable
 private fun CastDestinationCard(destination: RoomDestination, state: OutioState, outio: Outio,
-                                onCast: () -> Unit, onWifi: () -> Unit) {
+                                onCast: () -> Unit, onWifi: () -> Unit, onSound: () -> Unit) {
     val hasTarget = destination.rooms.isNotEmpty()
     val live = state.phase == CastPhase.Live || state.phase == CastPhase.Changing
     val enabled = state.phase != CastPhase.Stopping && (state.phase != CastPhase.Idle || state.online && hasTarget)
@@ -193,24 +211,29 @@ private fun CastDestinationCard(destination: RoomDestination, state: OutioState,
             GroupControls(destination, destination.ids, state, outio,
                 enabled = state.online && state.phase in setOf(CastPhase.Idle, CastPhase.Live),
                 onSelection = { outio.selectRooms(destination.ids, it) }) {
-                CastActions(state, hasTarget, status, enabled, onCast, onWifi)
+                CastActions(state, hasTarget, status, enabled, onCast, onWifi, onSound)
             }
         } else {
             destination.rooms.singleOrNull()?.let { RoomRow(it, state, outio, selected = true) }
-            CastActions(state, hasTarget, status, enabled, onCast, onWifi)
+            CastActions(state, hasTarget, status, enabled, onCast, onWifi, onSound)
         }
     }
 }
 
 @Composable
 private fun CastActions(state: OutioState, hasTarget: Boolean, status: String?, enabled: Boolean,
-                        onCast: () -> Unit, onWifi: () -> Unit) {
+                        onCast: () -> Unit, onWifi: () -> Unit, onSound: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
-            if (status != null) Text(status,
-                style = if (hasTarget) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleMedium,
-                color = if (hasTarget) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (hasTarget) {
+                TextButton(onClick = onSound, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Icon(painterResource(R.drawable.ic_sound), null, Modifier.size(18.dp))
+                    Text("Sound", Modifier.padding(start = 7.dp))
+                }
+            } else if (status != null) {
+                Text(status, style = MaterialTheme.typography.titleMedium)
+            }
         }
         Button(onClick = onCast, enabled = enabled) {
             if (state.phase == CastPhase.Idle) {
@@ -219,6 +242,8 @@ private fun CastActions(state: OutioState, hasTarget: Boolean, status: String?, 
             Text(if (state.phase == CastPhase.Idle) "Cast" else "Stop")
         }
     }
+    if (hasTarget && status != null) Text(status, style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (!state.online) TextButton(onClick = onWifi) { Text("Wi-Fi settings") }
     state.message?.let {
         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

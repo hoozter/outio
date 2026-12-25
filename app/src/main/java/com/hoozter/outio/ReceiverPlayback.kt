@@ -28,6 +28,7 @@ internal enum class StreamProfile(val protocol: CastProtocol, val label: String)
 internal interface ReceiverPlayback {
     val format: String get() = "44.1 kHz Stereo PCM"
     val interruptions: Long get() = 0
+    val startupError: String get() = "Receiver did not start playing the live stream"
     suspend fun ready(): Boolean
     suspend fun audio(): RoomAudio? = null
     suspend fun volume(value: Int) = Unit
@@ -40,7 +41,7 @@ internal suspend fun ReceiverPlayback.awaitReady(timeout: Long = 15_000) {
         while (!ready()) delay(250)
         true
     }
-    check(available == true) { "Receiver did not start playing the live stream" }
+    check(available == true) { startupError }
 }
 
 internal class ReceiverFactory(private val context: Context, private val wifi: WifiLink, private val cast: GoogleCast) {
@@ -50,20 +51,21 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
         return LiveWavServer(wifi.address, port, content, castCors = route is ReceiverRoute.GoogleCast)
     }
 
-    suspend fun open(room: Room, profile: StreamProfile, stream: LiveWavServer, testMembers: Set<String>? = null,
-                     testPeers: Set<java.net.InetAddress> = emptySet()): ReceiverPlayback {
+    suspend fun open(room: Room, profile: StreamProfile, stream: LiveWavServer,
+                     testing: Boolean = false): ReceiverPlayback {
+        val title = if (testing) "Outio · Delay test" else CAST_STREAM_LABEL
         require(wifi.permits(room.address))
         val route = room.routes[profile.protocol] ?: error("Connection method unavailable")
         stream.allow(setOf(room.address))
         return when (route) {
             ReceiverRoute.Sonos -> {
-                stream.allow(testPeers + room.address)
-                testSonos(room, stream, requireNotNull(testMembers))
+                check(testing)
+                testSonos(room, stream, title)
             }
-            is ReceiverRoute.AirPlay -> airPlay(room, route, stream, profile == StreamProfile.AirPlayFast)
-            is ReceiverRoute.Dlna -> dlna(room, route, stream, testMembers != null)
+            is ReceiverRoute.AirPlay -> airPlay(room, route, stream, profile == StreamProfile.AirPlayFast, title)
+            is ReceiverRoute.Dlna -> dlna(room, route, stream, testing, title)
             is ReceiverRoute.GoogleCast -> {
-                val cast = cast.start(route, stream.uri)
+                val cast = cast.start(route, stream.uri, title)
                 object : ReceiverPlayback {
                     override val interruptions get() = stream.interruptions
                     override suspend fun ready() = stream.deliveredTo(room.address) && cast.playing()
@@ -76,11 +78,11 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
         }
     }
 
-    private suspend fun testSonos(room: Room, stream: LiveWavServer, members: Set<String>): ReceiverPlayback {
+    private suspend fun testSonos(room: Room, stream: LiveWavServer, title: String): ReceiverPlayback {
         val sonos = SonosController(wifi)
         val current = sonos.topology(room).groupFor(room.id)
-        check(current?.coordinator == room.id && current.members == members) {
-            "The Sonos group changed. Select its current rooms and try again."
+        check(current?.coordinator == room.id && current.members == setOf(room.id)) {
+            "Separate ${room.name} from its Sonos group before testing."
         }
         check(sonos.transportState(room) in setOf("STOPPED", "NO_MEDIA_PRESENT")) {
             "Stop playback on ${room.name} before testing"
@@ -104,7 +106,7 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
             }
         }
         return try {
-            sonos.stream(room, stream.uri)
+            sonos.stream(room, stream.uri, title)
             try { sonos.play(room) } catch (_: java.net.SocketTimeoutException) { /* Check readiness next. */ }
             playback
         } catch (error: Exception) {
@@ -114,9 +116,10 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
     }
 
     private suspend fun dlna(room: Room, route: ReceiverRoute.Dlna, stream: LiveWavServer,
-                             benchmark: Boolean): ReceiverPlayback {
+                             benchmark: Boolean, title: String): ReceiverPlayback {
         val dlna = DlnaControl(wifi)
         val previous = dlna.media(route)
+        val contentType = dlna.contentType(route)
         if (benchmark) check(dlna.state(route) in setOf("STOPPED", "NO_MEDIA_PRESENT")) {
             "Stop playback on ${room.name} before testing"
         }
@@ -133,7 +136,7 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
             }
         }
         return try {
-            dlna.stream(route, stream.uri, dlna.contentType(route))
+            dlna.stream(route, stream.uri, contentType, title)
             try { dlna.play(route) } catch (_: java.net.SocketTimeoutException) { /* Check readiness next. */ }
             playback
         } catch (error: Exception) {
@@ -142,32 +145,56 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
         }
     }
 
-    private fun airPlay(room: Room, route: ReceiverRoute.AirPlay, stream: LiveWavServer,
-                        fast: Boolean): ReceiverPlayback {
+    private suspend fun airPlay(room: Room, route: ReceiverRoute.AirPlay, stream: LiveWavServer,
+                                fast: Boolean, title: String): ReceiverPlayback {
         check(!route.features.passwordRequired) { "AirPlay receiver requires a password or pairing" }
+        val sonos = SonosController(wifi).takeIf { CastProtocol.Sonos in room.routes }
+        val original = sonos?.readRoomAudio(room)
         var failure: Exception? = null
-        // Pairing uses the receiver's advertised mode first. A busy receiver is left alone.
+        // A successful handshake can still leave the sender waiting for the speaker's clock.
         for (mode in route.features.modes()) {
             val port = if (mode == AirPlayMode.CLASSIC) route.features.classicPort ?: route.port else route.port
+            var playback: ReceiverPlayback? = null
             try {
-                return startAirPlay(room, port, mode, stream, fast,
-                    mode == AirPlayMode.AIRPLAY_2 && route.features.precisionTiming && CastProtocol.Sonos in room.routes)
+                playback = startAirPlay(room, port, mode, stream, fast,
+                    mode == AirPlayMode.AIRPLAY_2 && route.features.precisionTiming && sonos != null,
+                    sonos, original, title)
+                playback.awaitReady()
+                if (sonos != null && original != null) sonos.restoreRoomAudio(room, original)
+                return playback
             } catch (error: Exception) {
-                if (error is CancellationException || (error is RtspError && error.code == 453)) throw error
-                if (failure == null) failure = error
+                val busy = error is RtspError && error.code == 453
+                withContext(NonCancellable) {
+                    if (playback != null) {
+                        try { playback.close() } catch (cleanup: Exception) { error.addSuppressed(cleanup) }
+                    }
+                    if (!busy && sonos != null && original != null) {
+                        try {
+                            sonos.restoreRoomAudio(room, original)
+                        } catch (cleanup: Exception) {
+                            if (error is CancellationException) {
+                                android.util.Log.w("OutioAirPlay", "Could not restore ${room.name} after stopping", cleanup)
+                            } else {
+                                throw IllegalStateException("Could not restore ${room.name}'s volume after AirPlay failed", error)
+                                    .apply { addSuppressed(cleanup) }
+                            }
+                        }
+                    }
+                }
+                if (error is CancellationException || busy) throw error
+                android.util.Log.w("OutioAirPlay", "$mode did not start on ${room.name}", error)
+                if (failure == null) failure = error else failure.addSuppressed(error)
             }
         }
         throw failure ?: error("AirPlay stream unavailable")
     }
 
     private fun startAirPlay(room: Room, port: Int, mode: AirPlayMode, stream: LiveWavServer,
-                             fast: Boolean, usePtp: Boolean): ReceiverPlayback {
+                             fast: Boolean, usePtp: Boolean, sonos: SonosController?,
+                             original: RoomAudio?, title: String): ReceiverPlayback {
         // Keep the receiver's playback lead on PTP. The short profile can still trim the sender reserve.
         val requested = if (fast && !usePtp) 11_025 else 33_075
         val reserve = if (fast) 2_205 else 4_410
-        val sonosAudio = if (CastProtocol.Sonos in room.routes) {
-            runCatching { SonosController(wifi).let { RoomAudio(it.volume(room), it.muted(room)) } }.getOrNull()
-        } else null
         val clock = if (usePtp) AirPlayPtpClock(room.address, wifi) else null
         val session = try {
             AirPlaySession(room.address.hostAddress.orEmpty(), port, mode, wifi, requested, 88_200,
@@ -188,9 +215,9 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
         try {
             sender.startTiming()
             session.setup(sender.timingPort, sender.controlPort, sender.dataPort)
-            session.record(sender.firstSequence, sender.firstTimestamp)
-            if (sonosAudio != null) {
-                val initial = AirPlaySession.percentToDb(if (sonosAudio.muted) 0 else sonosAudio.volume)
+            session.record(sender.firstSequence, sender.firstTimestamp, title)
+            if (original != null) {
+                val initial = AirPlaySession.percentToDb(if (original.muted) 0 else original.volume)
                 session.setVolumeDb(initial)
             }
             sender.start(session)
@@ -211,23 +238,41 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
         return object : ReceiverPlayback {
             override val format = "44.1 kHz Stereo ALAC"
             override val interruptions get() = sender.interruptions
+            override val startupError get() = when {
+                !session.alive -> "${room.name} closed the AirPlay connection"
+                !sender.timingSeen -> "${room.name} did not synchronise its AirPlay clock"
+                else -> "Outio could not send AirPlay audio to ${room.name}"
+            }
             private var lastVolume = 35
-
-            override suspend fun ready() = session.alive && sender.timingSeen && sender.audioSent && sender.silentForMs < 2_000
+            override suspend fun ready(): Boolean {
+                check(session.alive) { startupError }
+                return sender.timingSeen && sender.audioSent && sender.silentForMs < 2_000
+            }
 
             override suspend fun audio(): RoomAudio? {
+                if (sonos != null) return sonos.readRoomAudio(room)
                 val db = session.volumeDb() ?: return null
                 if (db > -140) lastVolume = AirPlaySession.dbToPercent(db)
                 return RoomAudio(if (db <= -140) lastVolume else AirPlaySession.dbToPercent(db), db <= -140)
             }
 
             override suspend fun volume(value: Int) {
-                session.setVolumeDb(AirPlaySession.percentToDb(value))
+                val muted = sonos?.muted(room) == true
+                try {
+                    session.setVolumeDb(AirPlaySession.percentToDb(if (muted) 0 else value))
+                } finally {
+                    sonos?.restoreRoomAudio(room, RoomAudio(value.coerceIn(0, 100), muted))
+                }
                 if (value > 0) lastVolume = value
             }
 
             override suspend fun mute(enabled: Boolean) {
-                session.setVolumeDb(if (enabled) -144.0 else AirPlaySession.percentToDb(lastVolume))
+                val volume = sonos?.volume(room) ?: lastVolume
+                try {
+                    session.setVolumeDb(AirPlaySession.percentToDb(if (enabled) 0 else volume))
+                } finally {
+                    sonos?.restoreRoomAudio(room, RoomAudio(volume, enabled))
+                }
             }
 
             override suspend fun close() {
@@ -242,5 +287,14 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
                 }
             }
         }
+    }
+
+    private fun SonosController.readRoomAudio(room: Room) = RoomAudio(volume(room), muted(room))
+
+    private fun SonosController.restoreRoomAudio(room: Room, audio: RoomAudio) {
+        // Keep the room muted while restoring a level when its original state was muted.
+        if (audio.muted && !muted(room)) setMuted(room, true)
+        if (volume(room) != audio.volume) setVolume(room, audio.volume)
+        if (!audio.muted && muted(room)) setMuted(room, false)
     }
 }

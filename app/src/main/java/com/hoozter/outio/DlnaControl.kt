@@ -28,8 +28,8 @@ internal class DlnaControl(link: WifiLink) {
             ReceiverRoute.Dlna(transport, service("RenderingControl"), service("ConnectionManager")))
     }
 
-    fun stream(route: ReceiverRoute.Dlna, uri: String, contentType: String) {
-        val metadata = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>Phone Audio</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class><res protocolInfo="http-get:*:$contentType:*">${escape(uri)}</res></item></DIDL-Lite>"""
+    fun stream(route: ReceiverRoute.Dlna, uri: String, contentType: String, title: String) {
+        val metadata = """<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"><item id="1" parentID="0" restricted="1"><dc:title>${escape(title)}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class><res protocolInfo="http-get:*:$contentType:*">${escape(uri)}</res></item></DIDL-Lite>"""
         setUri(route, uri, metadata)
     }
 

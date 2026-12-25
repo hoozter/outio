@@ -6,18 +6,19 @@ Outio sends eligible media audio from your phone to compatible speakers on the s
 
 <p>
   <img src="docs/screenshots/speaker-group.png" alt="Outio showing a selected speaker group and room volume controls" width="260">
-  <img src="docs/screenshots/cast-delay.png" alt="Outio's Cast delay comparison with a measured range for each connection method" width="260">
+  <img src="docs/screenshots/cast-delay.png" alt="Outio's Delay test with one speaker selected and a choice of connection methods" width="260">
 </p>
 
 ## Get Outio
 
-Outio runs on Android 10 and later. Find signed APKs under [Releases](https://github.com/hoozter/outio/releases). Connect your phone and receiver to the same Wi-Fi network before casting.
+Outio runs on Android 10 and later. Get it on [Google Play](https://play.google.com/store/apps/details?id=com.hoozter.outio) or find signed APKs under [Releases](https://github.com/hoozter/outio/releases). Connect your phone and receiver to the same Wi-Fi network before casting.
 
 Outio supports native Sonos groups and compatible AirPlay and DLNA receivers. Google Cast support is experimental. Android lets source apps decide whether their audio can be captured, so some apps and streams cannot be sent through Outio. Audio delay varies by receiver and method.
 
 ## Documentation
 
-- [Using Outio](docs/usage.md) covers setup, speaker groups, and the cast-delay test.
+- [Using Outio](docs/usage.md) covers setup, speaker groups, Sound controls, and the delay test.
+- [Changelog](CHANGELOG.md) describes changes in each update.
 - [Building Outio](docs/build.md) covers the Android toolchain, tests, and release builds.
 - [Third-party notices](THIRD_PARTY_NOTICES.md) credit the code and references behind Outio.
 - [License](LICENSE) covers Outio’s original source code. [Artwork terms](assets/README.md) cover the name, wordmarks, and icons.

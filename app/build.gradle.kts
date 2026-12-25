@@ -12,13 +12,21 @@ android {
         applicationId = "com.hoozter.outio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.2.13"
+        versionCode = 27
+        versionName = "0.2.23"
     }
 
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
 
     compileOptions {

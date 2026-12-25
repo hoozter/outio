@@ -13,6 +13,7 @@ import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.OptionsProvider
 import com.google.android.gms.cast.framework.SessionProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -63,7 +64,7 @@ internal class GoogleCast(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    suspend fun start(route: ReceiverRoute.GoogleCast, uri: String): GoogleCastConnection =
+    suspend fun start(route: ReceiverRoute.GoogleCast, uri: String, title: String): GoogleCastConnection =
         withContext(Dispatchers.Main.immediate) {
             val router = MediaRouter.getInstance(context)
             val target = router.routes.firstOrNull { it.id == route.routeId }
@@ -85,13 +86,13 @@ internal class GoogleCast(private val context: Context) {
                 started = session
                 val client = session.remoteMediaClient ?: error("No Cast media client")
                 val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
-                    putString(MediaMetadata.KEY_TITLE, "Phone Audio")
+                    putString(MediaMetadata.KEY_TITLE, title)
                 }
                 val info = MediaInfo.Builder(uri).setContentType("audio/wav")
                     .setStreamType(MediaInfo.STREAM_TYPE_LIVE).setMetadata(metadata).build()
                 val pending = client.load(MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).build())
                 withTimeout(12_000) {
-                    val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                    val result = CompletableDeferred<Boolean>()
                     pending.setResultCallback { result.complete(it.status.isSuccess) }
                     check(result.await()) { "Cast receiver refused the live WAV stream" }
                 }

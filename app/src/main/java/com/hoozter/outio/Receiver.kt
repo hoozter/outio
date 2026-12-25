@@ -4,6 +4,8 @@ import com.hoozter.outio.airplay.AirPlayFeatures
 import java.net.Inet4Address
 import java.net.URI
 
+internal const val CAST_STREAM_LABEL = "Outio · Playing audio"
+
 enum class CastProtocol(val label: String) {
     Sonos("Sonos"), AirPlay("AirPlay"), GoogleCast("Google Cast"), Dlna("DLNA")
 }

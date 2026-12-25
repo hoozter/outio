@@ -23,11 +23,15 @@ internal class PreferencesManager(context: Context) {
         } ?: StreamProfile.Sonos
         set(value) { prefs.edit().putString("streamProfile", value.name).apply() }
 
-    var benchmark: BenchmarkReport?
-        get() = prefs.getString("benchmark", null)?.let(BenchmarkReport::decode)
-        set(value) {
-            check(prefs.edit().putString("benchmark", value?.encode()).commit()) { "Could not save benchmark" }
+    fun benchmarkFor(id: String): BenchmarkReport? =
+        prefs.getString("benchmark/$id", null)?.let(BenchmarkReport::decode)
+            ?: prefs.getString("benchmark", null)?.let(BenchmarkReport::decode)?.takeIf { it.receiver == id }
+
+    fun saveBenchmark(report: BenchmarkReport) {
+        check(prefs.edit().putString("benchmark/${report.receiver}", report.encode()).commit()) {
+            "Could not save benchmark"
         }
+    }
 
     var selection: List<String>?
         get() = prefs.getString("rooms", null)?.let { JSONArray(it).strings() }
@@ -36,6 +40,34 @@ internal class PreferencesManager(context: Context) {
     var mutePhone: Boolean
         get() = prefs.getBoolean("mutePhone", true)
         set(value) { prefs.edit().putBoolean("mutePhone", value).apply() }
+
+    var tones: ToneProfiles
+        get() {
+            val saved = JSONObject(prefs.getString("toneProfiles", "{}") ?: "{}")
+            val rooms = saved.optJSONObject("rooms") ?: JSONObject()
+            val baseline = ToneSettings(prefs.getBoolean("toneEnabled", false), prefs.getInt("toneBass", 0),
+                prefs.getInt("toneMid", 0), prefs.getInt("toneTreble", 0))
+            return ToneProfiles(baseline, saved.optJSONObject("group")?.let(::tone),
+                rooms.keys().asSequence().associateWith { tone(rooms.getJSONObject(it)) })
+        }
+        set(value) {
+            val saved = JSONObject().put("group", value.group?.let(::tone))
+                .put("rooms", JSONObject(value.rooms.mapValues { tone(it.value) }))
+            prefs.edit().putString("toneProfiles", saved.toString()).apply()
+        }
+
+    private fun tone(json: JSONObject) = ToneSettings(json.getBoolean("enabled"), json.getInt("bass"),
+        json.getInt("mid"), json.getInt("treble"))
+
+    private fun tone(settings: ToneSettings) = JSONObject().put("enabled", settings.enabled)
+        .put("bass", settings.bass).put("mid", settings.mid).put("treble", settings.treble)
+
+    var balances: Map<String, Int>
+        get() {
+            val saved = JSONObject(prefs.getString("stereoBalances", "{}") ?: "{}")
+            return saved.keys().asSequence().associateWith { saved.getInt(it) }
+        }
+        set(value) { prefs.edit().putString("stereoBalances", JSONObject(value).toString()).apply() }
 
     var phoneMute: PhoneMute?
         get() = prefs.getString("phoneMuteState", null)?.let {

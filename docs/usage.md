@@ -10,7 +10,7 @@
 
 Android captures eligible playback from the current user profile. The source app controls whether its playback can be captured. Calls and notification sounds are outside Outio’s media capture.
 
-**Advanced → Mute phone while casting** controls whether Outio quiets the phone speaker while the receiver plays. Outio restores its changes when the cast ends.
+**Menu → Mute phone while casting** controls whether Outio quiets the phone speaker while the receiver plays. Outio restores its changes when the cast ends.
 
 ## Speakers and groups
 
@@ -18,9 +18,11 @@ Outio discovers Sonos, AirPlay, DLNA, and Google Cast receivers on the local net
 
 Native Sonos lets you cast to an existing group or choose rooms to group when casting starts. Expand a group to view individual speaker controls. Normal Stop preserves the resulting Sonos group. AirPlay and DLNA target one receiver or a group already presented as one receiver. AirPlay receivers that require a password or persistent pairing need additional support. DLNA receivers must support live WAV. Google Cast support is experimental.
 
+Select a speaker or group and open **Sound** to adjust the equalizer. Stereo balance is available for a single selected output, including a Sonos stereo pair. Outio saves sound settings for each output.
+
 ## Measure cast delay
 
-Choose one speaker or an existing Sonos group, then open **Advanced → Cast delay**. Place your phone near the named speaker with its microphone uncovered. **Test current** tests your selected method. **Compare methods** runs the available profiles, and **Resume test** continues an interrupted comparison.
+Open **Menu → Delay test** and choose a standalone speaker. Place your phone near the named speaker with its microphone uncovered. Select one connection method or **All connection methods**, then tap **Start test**. **Resume test** continues an interrupted comparison.
 
 Outio plays brief tones at a controlled level and restores the speaker’s original volume afterward. It keeps timing results on the phone. The chart shows the median and range from tone generation to sound at the speaker. Video apps can have a different audio-to-video offset.
 

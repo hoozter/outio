@@ -6,7 +6,6 @@ import java.io.Closeable
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -290,7 +289,7 @@ internal class AirPlaySession(
     // ---- Both -------------------------------------------------------------
 
     /** Tells the speaker where the audio starts. */
-    fun record(sequence: Int, timestamp: Long) {
+    fun record(sequence: Int, timestamp: Long, title: String) {
         val info = mapOf(
             "Range" to "npt=0-",
             "Session" to rtspSession,
@@ -299,14 +298,13 @@ internal class AirPlaySession(
         if (mode == AirPlayMode.CLASSIC) beginRecording(info)
         // Some speakers refuse FLUSH, including at the beginning of a new stream.
         runCatching { rtsp.request("FLUSH", uri, info) }
-        if (mode == AirPlayMode.AIRPLAY_2) {
-            // Sonos can accept the stream but wait for title metadata before rendering it.
-            val title = "Phone Audio".toByteArray(Charsets.UTF_8)
-            val metadata = ByteBuffer.allocate(16 + title.size)
-                .put("mlit".toByteArray()).putInt(8 + title.size)
-                .put("minm".toByteArray()).putInt(title.size).put(title).array()
-            val result = rtsp.request("SET_PARAMETER", uri, info, metadata, "application/x-dmap-tagged")
+        // Sonos can accept the stream but wait for title metadata before rendering it.
+        try {
+            val result = rtsp.request("SET_PARAMETER", uri, info, encodeAirPlayLabel(title),
+                "application/x-dmap-tagged")
             if (!result.ok) android.util.Log.d("OutioAirPlay", "AirPlay title rejected with ${result.code}")
+        } catch (error: IOException) {
+            android.util.Log.d("OutioAirPlay", "AirPlay title unavailable", error)
         }
     }
 

@@ -76,7 +76,9 @@ class AudioCastService : Service() {
                     operation = outio.scope.launch {
                         try {
                             outio.castLock.withLock {
-                                if (test == null) begin(consent) else benchmark(consent, test)
+                                if (test == null) begin(consent)
+                                else benchmark(consent, test, requireNotNull(intent.getStringExtra(BENCHMARK_ROOM)),
+                                    StreamProfile.valueOf(requireNotNull(intent.getStringExtra(BENCHMARK_PROFILE))))
                             }
                             if (test != null) requestStop()
                         } catch (error: CancellationException) {
@@ -112,7 +114,14 @@ class AudioCastService : Service() {
         }
         val stream = factory.server(target, profile)
         try {
-            capture = createCapture(consent, stream)
+            val processor = StereoProcessor()
+            val initialOutput = selection.singleOrNull()
+            capture = createCapture(consent, stream, process = { pcm, count ->
+                val current = outio.state.value
+                val output = if (current.phase == CastPhase.Starting) initialOutput else current.active.singleOrNull()
+                val balance = if (current.phase == CastPhase.Changing) 0 else current.balances[output] ?: 0
+                processor.process(pcm, count, current.tones.forOutput(output), balance)
+            })
         } catch (error: Exception) {
             stream.close()
             throw error
@@ -162,38 +171,39 @@ class AudioCastService : Service() {
         }
     }
 
-    private suspend fun benchmark(consent: Intent, action: String) {
+    private suspend fun benchmark(consent: Intent, action: String, roomId: String, profile: StreamProfile) {
         check(outio.preferences.pending == null) { "Rescan to finish the previous Sonos session" }
         val state = outio.state.value
-        val selected = state.selectable
-        val target = state.benchmarkTarget() ?: error("Select a single speaker or an existing Sonos group")
+        val target = state.benchmarkTarget(roomId) ?: error("Choose a standalone speaker to measure")
         val room = target.room
-        val roomId = room.id
-        val previous = state.benchmark?.takeIf {
-            !it.complete && it.receiver == roomId && it.rooms.toSet() == selected.toSet() && it.members == target.members
+        val recent = state.benchmark?.takeIf { it.receiver == roomId }
+        val previous = (recent ?: outio.preferences.benchmarkFor(roomId))?.takeIf {
+            !it.complete && it.members == target.members
         }
-        val compare = action == "compare" || action == "resume" && previous?.compare == true
-        val candidates = if (compare) (listOf(state.profile) + target.profiles)
-            .distinct().filter { it in target.profiles } else listOf(state.profile)
-        val planned = if (action == "resume" && previous != null) previous.profiles else candidates
-        check(planned.all { it.protocol in room.routes }) { "A connection method is no longer available. Rescan for speakers." }
-        if (action == "compare") check(planned.size >= 2) { "This selection has one testable connection method" }
+        val wifi = WifiLink.current(outio.connectivity) ?: error("Connect to Wi-Fi")
+        val network = wifi.network.networkHandle
         var report = if (action == "resume" && previous != null) {
             previous
-        } else BenchmarkReport(roomId, selected,
-            state.rooms.filter { it.id in target.members }.joinToString(" + ") { it.name }, compare, planned,
-            members = target.members)
+        } else {
+            check(profile in target.profiles) { "That connection method is no longer available" }
+            target.plan(profile, action == "compare", recent,
+                BenchmarkMeasurement(android.os.SystemClock.elapsedRealtime(), network))
+        }
+        check(report.remainingProfiles.all { it.protocol in room.routes }) {
+            "A connection method is no longer available. Rescan for speakers."
+        }
+        if (action == "compare") check(report.profiles.size >= 2) { "This selection has one testable connection method" }
         outio.saveBenchmark(report)
-        val wifi = WifiLink.current(outio.connectivity) ?: error("Connect to Wi-Fi")
         link = wifi
         val factory = ReceiverFactory(this, wifi, outio.googleCast)
         capture = createCapture(consent, null, testOnly = true) { testStream?.publish(it) }
-        var previousStreamStarted = false
-        for (profile in report.profiles.drop(report.results.size)) {
+        var previousStreamStarted = report.results.lastOrNull()?.startupMs != null
+        for (profile in report.remainingProfiles) {
             outio.update { it.copy(benchmarkProgress = profile.label) }
             val result = measureProfile(factory, profile, target, wifi, previousStreamStarted)
             previousStreamStarted = result.startupMs != null
-            report = report.copy(results = report.results + result)
+            report = report.copy(results = report.results + result,
+                measurement = BenchmarkMeasurement(android.os.SystemClock.elapsedRealtime(), network))
             outio.saveBenchmark(report)
         }
     }
@@ -212,7 +222,7 @@ class AudioCastService : Service() {
                 val control = SonosController(wifi)
                 val actual = control.topology(room).groupFor(room.id)
                 check(actual?.coordinator == room.id && actual.members == target.members) {
-                    "The Sonos group changed. Rescan and try again."
+                    "Separate ${room.name} from its Sonos group before testing."
                 }
                 val stopped = setOf("STOPPED", "NO_MEDIA_PRESENT")
                 var idle = control.transportState(room) in stopped
@@ -229,21 +239,17 @@ class AudioCastService : Service() {
                 check(idle) {
                     "Stop playback on ${room.name} before testing"
                 }
-                levels = outio.state.value.rooms.filter { it.id in target.members }.map { speaker ->
-                    val airPlayVolume: (suspend (Int) -> Unit)? =
-                        if (profile.protocol == CastProtocol.AirPlay && speaker.id == room.id) {
-                            { value -> requireNotNull(opened).volume(value) }
-                        } else null
-                    TestSpeakerLevel(RoomAudio(control.volume(speaker), control.muted(speaker)),
-                        { control.volume(speaker) }, { control.setVolume(speaker, it) }, { control.setMuted(speaker, it) },
-                        airPlayVolume)
-                }
-                check(levels.size == target.members.size) { "A test speaker is unavailable" }
+                val airPlayPlayback: (() -> ReceiverPlayback)? = if (profile.protocol == CastProtocol.AirPlay) {
+                    { requireNotNull(opened) }
+                } else null
+                levels = listOf(TestSpeakerLevel(RoomAudio(control.volume(room), control.muted(room)),
+                    { control.volume(room) }, { control.setVolume(room, it) }, { control.setMuted(room, it) },
+                    airPlayPlayback))
             }
             val started = System.nanoTime()
             stream = factory.server(room, profile, port = 0)
             testStream = stream
-            val connected = factory.open(room, profile, stream, target.members, addresses(target.members))
+            val connected = factory.open(room, profile, stream, testing = true)
             opened = connected
             connected.awaitReady()
             startup = ((System.nanoTime() - started) / 1_000_000L).toInt()
@@ -318,7 +324,7 @@ class AudioCastService : Service() {
         private val readVolume: suspend () -> Int,
         private val volume: suspend (Int) -> Unit,
         private val mute: suspend (Boolean) -> Unit,
-        private val playbackVolume: (suspend (Int) -> Unit)? = null
+        private val playback: (() -> ReceiverPlayback)? = null
     ) {
         var current = saved.volume
             private set
@@ -330,7 +336,8 @@ class AudioCastService : Service() {
             setVolume(BenchmarkLevel.initial(saved.volume))
             if (saved.muted) {
                 changed = true
-                mute(false)
+                val active = playback?.invoke()
+                if (active == null) mute(false) else active.mute(false)
             }
         }
 
@@ -340,8 +347,8 @@ class AudioCastService : Service() {
 
         private suspend fun setVolume(value: Int) {
             changed = true
-            playbackVolume?.invoke(value)
-            volume(value)
+            val active = playback?.invoke()
+            if (active == null) volume(value) else active.volume(value)
             current = readVolume()
             val limited = current <= BenchmarkLevel.MAX || withTimeoutOrNull(1_200) {
                 do {
@@ -597,6 +604,7 @@ class AudioCastService : Service() {
     @SuppressLint("MissingPermission")
     private fun createCapture(
         consent: Intent, stream: LiveWavServer?, testOnly: Boolean = false,
+        process: ((ByteArray, Int) -> Unit)? = null,
         publish: (ByteArray) -> Unit = { stream?.publish(it) }
     ): Capture {
         val projection = getSystemService(MediaProjectionManager::class.java)
@@ -624,7 +632,7 @@ class AudioCastService : Service() {
             record = audio
             audio.startRecording()
             check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Android did not start capturing audio" }
-            return Capture(projection, callback, audio, stream, publish) {
+            return Capture(projection, callback, audio, stream, process, publish) {
                 outio.message("Android audio capture stopped")
                 requestStop()
             }
@@ -678,7 +686,11 @@ class AudioCastService : Service() {
     }
 
     internal fun syncRemoteVolume() {
-        main.post { provider?.setCurrentVolume(currentRemoteVolume()) }
+        main.post {
+            val remoteVolume = provider ?: return@post
+            val volume = currentRemoteVolume()
+            if (volume != remoteVolume.currentVolume) remoteVolume.setCurrentVolume(volume)
+        }
     }
 
     private fun openApp() = PendingIntent.getActivity(this, 0,
@@ -699,6 +711,8 @@ class AudioCastService : Service() {
         internal const val STOP = "com.hoozter.outio.STOP"
         internal const val CONSENT = "projectionConsent"
         internal const val BENCHMARK = "benchmark"
+        internal const val BENCHMARK_ROOM = "benchmarkRoom"
+        internal const val BENCHMARK_PROFILE = "benchmarkProfile"
         private const val CHANNEL = "casting"
         private const val NOTIFICATION = 8090
     }
@@ -709,6 +723,7 @@ private class Capture(
     private val callback: MediaProjection.Callback,
     private val recorder: AudioRecord,
     val stream: LiveWavServer?,
+    process: ((ByteArray, Int) -> Unit)?,
     publish: (ByteArray) -> Unit,
     onFailure: () -> Unit
 ) : AutoCloseable {
@@ -719,7 +734,10 @@ private class Capture(
             while (!closed) {
                 val count = recorder.read(bytes, 0, bytes.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) error("AudioRecord read failed ($count)")
-                if (count > 0 && !closed) publish(bytes.copyOf(count))
+                if (count > 0 && !closed) {
+                    process?.invoke(bytes, count)
+                    publish(bytes.copyOf(count))
+                }
             }
         } catch (error: Exception) {
             if (!closed) {

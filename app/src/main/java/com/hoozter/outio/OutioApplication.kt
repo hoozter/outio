@@ -15,6 +15,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -33,6 +37,8 @@ internal data class OutioState(
     val active: Set<String> = emptySet(),
     val audio: Map<String, RoomAudio> = emptyMap(),
     val mutePhone: Boolean = true,
+    val tones: ToneProfiles = ToneProfiles(),
+    val balances: Map<String, Int> = emptyMap(),
     val phase: CastPhase = CastPhase.Idle,
     val message: String? = null,
     val profile: StreamProfile = StreamProfile.Sonos,
@@ -65,9 +71,10 @@ internal class Outio(app: Application) {
     val googleCast = GoogleCast(app)
     private val _state = MutableStateFlow(OutioState(
         selection = preferences.selection.orEmpty(), mutePhone = preferences.mutePhone,
-        profile = preferences.profile, benchmark = preferences.benchmark
+        profile = preferences.profile, tones = preferences.tones, balances = preferences.balances
     ))
     val state = _state.asStateFlow()
+    private val screenVisible = MutableStateFlow(false)
     @Volatile var service: AudioCastService? = null
     private val volumeCommands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val editingVolumeUntil = ConcurrentHashMap<String, Long>()
@@ -80,23 +87,43 @@ internal class Outio(app: Application) {
             override fun onLost(network: Network) = networkChanged()
         })
         scope.launch {
-            while (true) {
-                delay(if (state.value.phase == CastPhase.Live) 2_500 else 6_000)
-                if (state.value.online && !state.value.scanning) {
-                    if (state.value.phase == CastPhase.Idle) {
-                        if (preferences.pending != null) scan(quiet = true) else refreshIdleTopology()
+            val connection = state.map { it.online to it.phase }.distinctUntilChanged()
+            combine(screenVisible, connection) { visible, (online, phase) ->
+                online && (visible || phase == CastPhase.Live ||
+                    (phase == CastPhase.Idle && preferences.pending != null))
+            }.distinctUntilChanged().collectLatest { polling ->
+                if (!polling) return@collectLatest
+                while (true) {
+                    delay(if (state.value.phase == CastPhase.Live) 2_500 else 6_000)
+                    val current = state.value
+                    if (!current.online || current.scanning) continue
+                    if (current.phase == CastPhase.Idle && preferences.pending != null) {
+                        scan(quiet = true)
+                    } else if (screenVisible.value && current.phase == CastPhase.Idle) {
+                        refreshIdleTopology()
                     }
-                    refreshAudio()
+                    if (screenVisible.value || current.phase == CastPhase.Live) {
+                        refreshAudio(onlyActive = !screenVisible.value)
+                    }
                 }
             }
         }
+    }
+
+    fun onScreenVisibilityChanged(visible: Boolean) {
+        screenVisible.value = visible
+        val current = state.value
+        if (visible && current.phase == CastPhase.Idle && !current.scanned) scan()
     }
 
     private fun networkChanged() {
         val online = WifiLink.current(connectivity) != null
         update { it.copy(online = online) }
         service?.checkNetwork()
-        if (online && state.value.phase == CastPhase.Idle) scan()
+        if (state.value.phase == CastPhase.Idle) {
+            if (online && screenVisible.value) scan()
+            else update { it.copy(scanned = false) }
+        }
     }
 
     fun scan(quiet: Boolean = false) {
@@ -220,7 +247,7 @@ internal class Outio(app: Application) {
     }
 
     fun saveBenchmark(report: BenchmarkReport) {
-        preferences.benchmark = report
+        preferences.saveBenchmark(report)
         update { it.copy(benchmark = report) }
     }
 
@@ -357,19 +384,24 @@ internal class Outio(app: Application) {
         }
     }
 
-    private suspend fun refreshAudio() = volumeLock.withLock {
-        val link = WifiLink.current(connectivity) ?: return@withLock
-        if (state.value.phase == CastPhase.Testing) return@withLock
-        for (room in state.value.rooms) {
-            if ((editingVolumeUntil[room.id] ?: 0) <= android.os.SystemClock.elapsedRealtime()) {
-                readAudio(link, room)
+    private suspend fun refreshAudio(onlyActive: Boolean = false) {
+        val link = WifiLink.current(connectivity) ?: return
+        val current = state.value
+        for (room in current.rooms) {
+            if (onlyActive && room.id !in current.active) continue
+            // Let volume actions run between receiver reads, including when a speaker is slow.
+            volumeLock.withLock {
+                if (state.value.phase == CastPhase.Testing) return
+                if ((editingVolumeUntil[room.id] ?: 0) <= android.os.SystemClock.elapsedRealtime()) {
+                    readAudio(link, room)
+                }
             }
         }
         service?.syncRemoteVolume()
     }
 
     private suspend fun readAudio(link: WifiLink, room: Room) {
-        val audio = runCatching {
+        val audio = try {
             val connected = service?.receiverFor(room.id)
             when {
                 connected != null -> connected.audio()
@@ -380,13 +412,29 @@ internal class Outio(app: Application) {
                     DlnaControl(link).audio(it)
                 }
             }
-        }.getOrNull()
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            null
+        }
         update {
-            it.copy(audio = if (audio == null) it.audio - room.id else it.audio + (room.id to audio))
+            if (it.audio[room.id] == audio) it
+            else it.copy(audio = if (audio == null) it.audio - room.id else it.audio + (room.id to audio))
         }
     }
 
     fun update(transform: (OutioState) -> OutioState) = _state.update(transform)
+
+    fun setTone(id: String?, edit: (ToneSettings) -> ToneSettings) = update {
+        it.copy(tones = it.tones.edit(id, edit(it.tones.forOutput(id))))
+    }
+
+    fun setBalance(id: String, balance: Int) = update {
+        it.copy(balances = if (balance == 0) it.balances - id else it.balances + (id to balance))
+    }
+
+    fun saveTone() { preferences.tones = state.value.tones }
+
+    fun saveBalances() { preferences.balances = state.value.balances }
     fun message(text: String?) = update { it.copy(message = text) }
 
     fun failure(action: String, error: Exception) {

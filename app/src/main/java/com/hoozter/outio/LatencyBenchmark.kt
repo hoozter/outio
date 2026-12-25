@@ -17,18 +17,17 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-internal data class BenchmarkTarget(val room: Room, val members: Set<String>) {
+internal data class BenchmarkTarget(val room: Room) {
+    val members = setOf(room.id)
     val profiles get() = StreamProfile.entries.filter { it.protocol in room.routes }
+
+    fun profile(preferred: StreamProfile) = preferred.takeIf { it.protocol in room.routes } ?: profiles.first()
 }
 
-internal fun OutioState.benchmarkTarget(): BenchmarkTarget? {
-    val first = selectable.firstOrNull() ?: return null
-    val group = topology.groupFor(first)
-    if (selectable.size > 1 && group?.members != selectable.toSet()) return null
-    val coordinator = rooms.firstOrNull { it.id == (group?.coordinator ?: first) } ?: return null
-    val members = group?.members ?: setOf(first)
-    if (rooms.count { it.id in members } != members.size) return null
-    return BenchmarkTarget(coordinator, members)
+internal fun OutioState.benchmarkTarget(id: String): BenchmarkTarget? {
+    val room = rooms.firstOrNull { it.id == id && it.routes.isNotEmpty() } ?: return null
+    if ((topology.groupFor(id)?.members?.size ?: 1) > 1) return null
+    return BenchmarkTarget(room)
 }
 
 internal object BenchmarkLevel {
@@ -61,9 +60,11 @@ internal data class BenchmarkReport(
     val compare: Boolean,
     val profiles: List<StreamProfile>,
     val results: List<BenchmarkResult> = emptyList(),
-    val members: Set<String> = rooms.toSet()
+    val members: Set<String> = rooms.toSet(),
+    val measurement: BenchmarkMeasurement? = null
 ) {
     val complete get() = profiles.size == results.size
+    val remainingProfiles get() = profiles.drop(results.size)
 
     val recommendation: BenchmarkResult? get() {
         if (!compare || !complete) return null
@@ -103,6 +104,23 @@ internal data class BenchmarkReport(
                 }, (0 until members.length()).mapTo(mutableSetOf(), members::getString))
         }
     }
+}
+
+// Reuse a single measurement during the same app session and on the same Wi-Fi network.
+internal data class BenchmarkMeasurement(val elapsedMs: Long, val network: Long)
+
+internal fun BenchmarkTarget.plan(
+    current: StreamProfile, compare: Boolean, recent: BenchmarkReport?, now: BenchmarkMeasurement
+): BenchmarkReport {
+    val selected = profile(current)
+    val candidates = if (compare) (listOf(selected) + profiles).distinct() else listOf(selected)
+    val saved = recent?.measurement
+    val reuse = if (compare && recent != null && !recent.compare && recent.complete && recent.receiver == room.id &&
+        recent.members == members && saved != null && saved.network == now.network &&
+        now.elapsedMs - saved.elapsedMs in 0L..300_000L
+    ) recent.results.singleOrNull()?.takeIf { it.reliable && it.profile in candidates } else null
+    val planned = if (reuse == null) candidates else listOf(reuse.profile) + (candidates - reuse.profile)
+    return BenchmarkReport(room.id, listOf(room.id), room.name, compare, planned, listOfNotNull(reuse), members)
 }
 
 internal object PulseProbe {

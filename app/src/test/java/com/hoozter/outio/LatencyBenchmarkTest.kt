@@ -48,7 +48,7 @@ class LatencyBenchmarkTest {
     }
 
     @Test
-    fun groupedComparisonUsesCoordinatorRoutesAndPreservesMembers() {
+    fun testsTheChosenSpeakerWithoutChangingCastSelectionOrUsingGroupedRooms() {
         val first = Room("edith", "Edith", "Sonos", InetAddress.getByName("192.0.2.1") as Inet4Address,
             mapOf(CastProtocol.Sonos to ReceiverRoute.Sonos,
                 CastProtocol.AirPlay to ReceiverRoute.AirPlay(7000, AirPlayFeatures(0, false))))
@@ -57,10 +57,16 @@ class LatencyBenchmarkTest {
         val state = OutioState(rooms = listOf(first, second),
             topology = Topology(listOf(SonosGroup(first.id, members))), selection = listOf(second.id, first.id))
 
-        val target = requireNotNull(state.benchmarkTarget())
+        assertNull(state.benchmarkTarget(first.id))
+        assertNull(state.benchmarkTarget(second.id))
+        val separate = state.copy(topology = Topology(emptyList()))
+        val target = requireNotNull(separate.benchmarkTarget(first.id))
         assertEquals(first, target.room)
-        assertEquals(members, target.members)
+        assertEquals(setOf(first.id), target.members)
         assertEquals(listOf(StreamProfile.Sonos, StreamProfile.AirPlay, StreamProfile.AirPlayFast), target.profiles)
+        assertEquals(StreamProfile.Sonos, target.profile(StreamProfile.Dlna))
+        assertEquals(StreamProfile.AirPlayFast, target.profile(StreamProfile.AirPlayFast))
+        assertEquals(listOf(second.id, first.id), separate.selection)
     }
 
     @Test
@@ -70,6 +76,39 @@ class LatencyBenchmarkTest {
         assertEquals(26, BenchmarkLevel.increase(22))
         assertEquals(26, BenchmarkLevel.increase(26))
     }
+
+    @Test
+    fun individualAndAllMethodsCanBePlannedBeforeAnyMeasurement() {
+        val target = multiMethodTarget()
+        val now = BenchmarkMeasurement(500_000, 1)
+        val single = target.plan(StreamProfile.AirPlay, compare = false, recent = null, now)
+        val all = target.plan(StreamProfile.AirPlay, compare = true, recent = null, now)
+        assertEquals(listOf(StreamProfile.AirPlay), single.remainingProfiles)
+        assertEquals(listOf(StreamProfile.AirPlay, StreamProfile.Sonos, StreamProfile.AirPlayFast), all.remainingProfiles)
+    }
+
+    @Test
+    fun comparingReusesOnlyAFreshReliableSingleMeasurementFromTheSameNetwork() {
+        val target = multiMethodTarget()
+        val now = BenchmarkMeasurement(500_000, 1)
+        val measured = BenchmarkResult(StreamProfile.AirPlay, delays = List(6) { 600 })
+        val single = target.plan(StreamProfile.AirPlay, compare = false, recent = null, now)
+            .copy(results = listOf(measured), measurement = now.copy(elapsedMs = 499_000))
+        val all = target.plan(StreamProfile.Sonos, compare = true, recent = single, now)
+        assertEquals(listOf(measured), all.results)
+        assertEquals(listOf(StreamProfile.Sonos, StreamProfile.AirPlayFast), all.remainingProfiles)
+
+        val stale = single.copy(measurement = now.copy(elapsedMs = 100_000))
+        val interrupted = single.copy(results = listOf(measured.copy(interruptions = 1)))
+        assertTrue(target.plan(StreamProfile.Sonos, compare = true, recent = stale, now).results.isEmpty())
+        assertTrue(target.plan(StreamProfile.Sonos, compare = true, recent = interrupted, now).results.isEmpty())
+        assertTrue(target.plan(StreamProfile.Sonos, compare = true, recent = single, now.copy(network = 2)).results.isEmpty())
+    }
+
+    private fun multiMethodTarget() = BenchmarkTarget(Room("edith", "Edith", "Sonos",
+        InetAddress.getByName("192.0.2.1") as Inet4Address, mapOf(
+            CastProtocol.Sonos to ReceiverRoute.Sonos,
+            CastProtocol.AirPlay to ReceiverRoute.AirPlay(7000, AirPlayFeatures(0, false)))))
 
     private fun report(vararg results: BenchmarkResult) =
         BenchmarkReport("kitchen", listOf("kitchen"), "Kitchen", true, results.map(BenchmarkResult::profile), results.toList())

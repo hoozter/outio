@@ -17,7 +17,8 @@ import java.net.URI
 import javax.xml.parsers.DocumentBuilderFactory
 
 data class Room(val id: String, val name: String, val model: String, val address: Inet4Address,
-                val routes: Map<CastProtocol, ReceiverRoute> = mapOf(CastProtocol.Sonos to ReceiverRoute.Sonos))
+                val routes: Map<CastProtocol, ReceiverRoute> = mapOf(CastProtocol.Sonos to ReceiverRoute.Sonos),
+                val stereoPair: Boolean = false)
 data class SonosGroup(val coordinator: String, val members: Set<String>)
 data class Topology(val groups: List<SonosGroup>) {
     fun groupFor(id: String) = groups.firstOrNull { id in it.members }
@@ -132,14 +133,19 @@ internal class SonosDiscovery(context: Context) {
             groups += newGroups
             newGroups.flatMapTo(covered) { it.members }
             for ((id, member) in topology.members) {
-                if (id !in covered || id in described) continue
+                if (id !in covered) continue
+                val existing = described[id]
+                if (existing != null) {
+                    described[id] = existing.copy(stereoPair = member.room.stereoPair)
+                    continue
+                }
                 // A visible group member can be known to Sonos even if its own SSDP or description fails.
                 val detail = runCatching {
                     controller.describe(member.room.address, member.descriptionPath)
                 }.getOrNull()
                 if (detail != null && detail.id != id) continue
                 val room = detail ?: member.room
-                if (room.name.isNotBlank()) described[id] = room
+                if (room.name.isNotBlank()) described[id] = room.copy(stereoPair = member.room.stereoPair)
             }
         }
         val dlna = DlnaControl(link)
