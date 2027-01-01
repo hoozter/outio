@@ -11,8 +11,8 @@ import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
@@ -50,7 +50,9 @@ class MainActivity : ComponentActivity() {
         testAction = savedInstanceState?.getString(AudioCastService.BENCHMARK)
         testRoom = savedInstanceState?.getString(AudioCastService.BENCHMARK_ROOM)
         testProfile = savedInstanceState?.getString(AudioCastService.BENCHMARK_PROFILE)
-        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT < 35) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+        }
         setContent {
             val state = outio.state.collectAsStateWithLifecycle().value
             OutioTheme {

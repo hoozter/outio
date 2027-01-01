@@ -54,7 +54,7 @@ class AudioCastService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            STOP -> if (foreground) requestStop() else stopSelf()
+            STOP -> if (foreground) requestStop("Stop requested by user") else stopSelf()
             START -> if (!foreground) {
                 try {
                     val test = intent.getStringExtra(BENCHMARK)
@@ -72,7 +72,8 @@ class AudioCastService : Service() {
                         intent.getParcelableExtra(CONSENT)
                     }
                     checkNotNull(consent) { "Android audio sharing needs approval" }
-                    outio.update { it.copy(phase = if (test == null) CastPhase.Starting else CastPhase.Testing, message = null) }
+                    outio.update { it.copy(phase = if (test == null) CastPhase.Starting else CastPhase.Testing,
+                        message = null, sonosRestoreNotice = null) }
                     operation = outio.scope.launch {
                         try {
                             outio.castLock.withLock {
@@ -80,17 +81,17 @@ class AudioCastService : Service() {
                                 else benchmark(consent, test, requireNotNull(intent.getStringExtra(BENCHMARK_ROOM)),
                                     StreamProfile.valueOf(requireNotNull(intent.getStringExtra(BENCHMARK_PROFILE))))
                             }
-                            if (test != null) requestStop()
+                            if (test != null) requestStop("Delay test finished")
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
                             outio.failure(if (test == null) "Start cast" else "Test cast delay", error)
-                            requestStop()
+                            requestStop("Startup or test failed: ${error.diagnosticType()}")
                         }
                     }
                 } catch (error: Exception) {
                     outio.failure("Start audio sharing", error)
-                    if (foreground) requestStop() else stopSelf()
+                    if (foreground) requestStop("Android audio sharing failed: ${error.diagnosticType()}") else stopSelf()
                 }
             }
             else -> if (!foreground) stopSelf()
@@ -109,10 +110,12 @@ class AudioCastService : Service() {
         val profile = state.profile
         val factory = ReceiverFactory(this, wifi, outio.googleCast)
         val target = rooms.getValue(selection.first())
+        outio.diagnostics.cast("Starting ${profile.label} from ${wifi.address.hostAddress} to " +
+            "${target.address.hostAddress} (${selection.size} selected)")
         if (profile.protocol != CastProtocol.Sonos) {
             check(selection.size == 1) { "Select one speaker for ${profile.protocol.label}" }
         }
-        val stream = factory.server(target, profile)
+        val stream = factory.server(target, profile, outio.diagnostics::cast)
         try {
             val processor = StereoProcessor()
             val initialOutput = selection.singleOrNull()
@@ -130,22 +133,30 @@ class AudioCastService : Service() {
             val connected = factory.open(target, profile, stream)
             receiver = connected
             receiverId = target.id
-            connected.awaitReady()
+            connected.awaitReady(requirePlayback = false)
+            outio.diagnostics.cast("Receiver ready, format ${connected.format}")
             outio.update { it.copy(active = setOf(target.id), phase = CastPhase.Live, liveFormat = connected.format) }
             presentPlayback()
             applyPhoneMute()
             monitorReceiver(connected)
             return
         }
-        val session = SonosSession(SonosController(wifi), rooms, outio.preferences)
+        val session = SonosSession(SonosController(wifi), rooms, outio.preferences, outio.sonosRestore)
         stream.allow(addresses(selection))
-        outio.preferences.pending = PendingCast(stream.uri)
+        val restore = if (state.restoreSonos) SonosRestoreSnapshot() else null
+        outio.preferences.pending = PendingCast(stream.uri, restore = restore)
         val coordinator = session.coordinator(selection)
+        session.rememberBeforeCast(selection)
         val confirmed = session.configure(selection, coordinator, journal = true)
         group = confirmed
+        session.rememberExpectedCast(coordinator, stream.uri)
         session.playback(confirmed, stream)
         session.awaitPlayback(coordinator, stream)
-        outio.preferences.pending = requireNotNull(outio.preferences.pending).copy(started = true, changes = emptyList())
+        outio.diagnostics.cast("Sonos group ready, coordinator ${rooms[coordinator]?.address?.hostAddress}, " +
+            "${confirmed.members.size} rooms")
+        val pending = requireNotNull(outio.preferences.pending)
+        outio.preferences.pending = pending.copy(started = true,
+            changes = if (pending.restore != null) pending.changes else emptyList())
         outio.update { it.copy(liveFormat = "44.1 kHz Stereo PCM") }
         updateTopology(confirmed)
         presentPlayback()
@@ -158,13 +169,25 @@ class AudioCastService : Service() {
     private fun monitorReceiver(connected: ReceiverPlayback) {
         topologyMonitor = outio.scope.launch {
             var misses = 0
+            var checks = 0
             while (true) {
                 delay(3_000)
-                val playing = runCatching { connected.ready() }.getOrDefault(false)
-                misses = if (playing) 0 else misses + 1
+                if (++checks % 10 == 0) recordCaptureStatus()
+                val stillConnected = try {
+                    connected.connected()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    android.util.Log.w("Outio", "Could not check the cast receiver", error)
+                    outio.diagnostics.cast("Receiver status check failed: ${error.diagnosticType()}")
+                    false
+                }
+                if (stillConnected && misses != 0) outio.diagnostics.cast("Receiver status recovered")
+                if (!stillConnected) outio.diagnostics.cast("Receiver not ready on status check ${misses + 1}")
+                misses = if (stillConnected) 0 else misses + 1
                 if (misses >= 2) {
-                    outio.message("Receiver playback ended")
-                    requestStop()
+                    outio.message("Receiver disconnected")
+                    requestStop("Receiver disconnected after two status checks")
                     return@launch
                 }
             }
@@ -247,11 +270,11 @@ class AudioCastService : Service() {
                     airPlayPlayback))
             }
             val started = System.nanoTime()
-            stream = factory.server(room, profile, port = 0)
+            stream = factory.server(room, profile)
             testStream = stream
             val connected = factory.open(room, profile, stream, testing = true)
             opened = connected
-            connected.awaitReady()
+            connected.awaitReady(requirePlayback = profile.protocol != CastProtocol.GoogleCast)
             startup = ((System.nanoTime() - started) / 1_000_000L).toInt()
             if (levels.isEmpty()) {
                 val audio = connected.audio() ?: error("The speaker did not report its volume")
@@ -261,11 +284,13 @@ class AudioCastService : Service() {
             }
             levels.forEach { it.prepare() }
             val probe = AcousticBenchmark(outio.phoneAudio)
+            val maxDelay = if (profile.protocol == CastProtocol.GoogleCast) PulseProbe.GOOGLE_CAST_MAX_DELAY_MS
+                else PulseProbe.DEFAULT_MAX_DELAY_MS
             var attempts = 0
             do {
                 delay(550)
                 val before = connected.interruptions
-                val delays = probe.measure(PulseProbe.amplitudes[attempts])
+                val delays = probe.measure(PulseProbe.amplitudes[attempts], maxDelay)
                 result = BenchmarkResult(profile, startup, delays, connected.interruptions - before,
                     "Could not hear all test tones"
                         .takeIf { delays.size < PulseProbe.offsets.size })
@@ -377,7 +402,7 @@ class AudioCastService : Service() {
             val changed = ids.toSet()
             if (!selected && changed.containsAll(state.active)) {
                 outio.saveSelection(state.selection - changed)
-                requestStop()
+                requestStop("User deselected all active speakers")
                 return@post
             }
             val current = group ?: return@post
@@ -396,16 +421,19 @@ class AudioCastService : Service() {
         val stream = capture?.stream ?: return
         val rooms = outio.state.value.rooms.associateBy(Room::id)
         val sonos = SonosController(wifi)
-        val session = SonosSession(sonos, rooms, outio.preferences)
+        val session = SonosSession(sonos, rooms, outio.preferences, outio.sonosRestore)
         try {
             val coordinator = session.coordinator(selection, previous.coordinator)
+            val restoring = outio.preferences.pending?.restore != null
+            session.rememberBeforeCast(selection)
             stream.allow(addresses(previous.members + selection))
-            val confirmed = session.configure(selection, coordinator, journal = false)
+            val confirmed = session.configure(selection, coordinator, journal = restoring)
             if (coordinator != previous.coordinator) {
                 session.playback(confirmed, stream)
                 session.awaitPlayback(coordinator, stream)
                 session.stopOwned(previous.coordinator, stream.uri)
             }
+            session.rememberExpectedCast(coordinator, stream.uri)
             group = confirmed
             stream.allow(addresses(confirmed.members))
             val hiddenSaved = outio.state.value.selection.filterNot { it in rooms }
@@ -423,7 +451,7 @@ class AudioCastService : Service() {
                 }.getOrNull()
             }
             if (confirmed == null) {
-                requestStop()
+                requestStop("Could not confirm playback after changing Sonos groups")
                 return
             }
             group = confirmed
@@ -454,9 +482,12 @@ class AudioCastService : Service() {
 
     private fun monitorTopology() {
         topologyMonitor = outio.scope.launch {
+            var checks = 0
+            var statusFailure: String? = null
             while (true) {
                 delay(3_000)
                 if (outio.state.value.phase != CastPhase.Live) continue
+                if (++checks % 10 == 0) recordCaptureStatus()
                 outio.castLock.withLock {
                     if (outio.state.value.phase != CastPhase.Live) return@withLock
                     val current = group ?: return@withLock
@@ -469,17 +500,29 @@ class AudioCastService : Service() {
                         if (actual == null || actual.coordinator != room.id ||
                             controller.uri(room) != capture?.stream?.uri) {
                             outio.message("Sonos playback changed")
-                            requestStop()
+                            requestStop(when {
+                                actual == null -> "Sonos group disappeared"
+                                actual.coordinator != room.id -> "Sonos group coordinator changed"
+                                else -> "Sonos switched away from the outio stream"
+                            })
                         } else {
+                            if (statusFailure != null) outio.diagnostics.cast("Sonos status check recovered")
+                            statusFailure = null
                             group = actual
                             capture?.stream?.allow(addresses(actual.members))
                             outio.update { state ->
                                 state.copy(active = actual.members,
                                     topology = state.topology.updatedBy(topology.groups))
                             }
-                            if (actual != current) presentPlayback()
+                            if (actual != current) {
+                                outio.diagnostics.cast("Sonos group changed to ${actual.members.size} rooms")
+                                presentPlayback()
+                            }
                         }
                     } catch (error: Exception) {
+                        val type = error.diagnosticType()
+                        if (statusFailure != type) outio.diagnostics.cast("Sonos status check failed: $type")
+                        statusFailure = type
                         outio.failure("Read Sonos group", error)
                     }
                 }
@@ -492,7 +535,8 @@ class AudioCastService : Service() {
         val current = WifiLink.current(outio.connectivity)
         if (current?.network != previous.network || current?.address != previous.address) {
             outio.message("Wi-Fi connection changed")
-            requestStop()
+            requestStop("Wi-Fi link changed from ${previous.address.hostAddress} to " +
+                (current?.address?.hostAddress ?: "unavailable"))
         }
     }
 
@@ -528,10 +572,17 @@ class AudioCastService : Service() {
         }
     }
 
-    private fun requestStop() {
+    private fun recordCaptureStatus() {
+        val activeCapture = capture ?: return
+        outio.diagnostics.cast("Capture read ${activeCapture.bytesRead} PCM bytes; " +
+            "${activeCapture.stream?.interruptions ?: 0} stream queue interruptions")
+    }
+
+    private fun requestStop(reason: String) {
         main.post {
             if (stopping || !foreground) return@post
             stopping = true
+            outio.diagnostics.cast("Stopping: $reason")
             outio.update { it.copy(phase = CastPhase.Stopping) }
             operation?.cancel()
             topologyMonitor?.cancel()
@@ -549,6 +600,7 @@ class AudioCastService : Service() {
     }
 
     private suspend fun cleanUp() {
+        recordCaptureStatus()
         outio.attemptSuspend("Stop receiver") { receiver?.close() }
         receiver = null
         receiverId = null
@@ -574,7 +626,7 @@ class AudioCastService : Service() {
                     val verified = if (described == null) member?.room else described.takeIf { it.id == id }
                     verified?.let { id to it }
                 }.toMap()
-                SonosSession(sonos, rooms, outio.preferences).recover()
+                outio.applySonosRestore(SonosSession(sonos, rooms, outio.preferences, outio.sonosRestore).recover())
             }
         }
         group = null
@@ -584,6 +636,7 @@ class AudioCastService : Service() {
                 message = state.message ?: if (outio.preferences.pending != null)
                     "Waiting for a Sonos speaker to reconnect" else null)
         }
+        outio.diagnostics.cast("Session cleanup finished, Sonos cleanup pending=${outio.preferences.pending != null}")
     }
 
     override fun onDestroy() {
@@ -591,6 +644,7 @@ class AudioCastService : Service() {
         releaseMediaSession()
         if (outio.service === this) outio.service = null
         if (!stopping) {
+            if (foreground) outio.diagnostics.cast("Android destroyed the audio service before stop completed")
             operation?.cancel()
             topologyMonitor?.cancel()
             outio.scope.launch { outio.castLock.withLock { cleanUp() } }
@@ -610,7 +664,7 @@ class AudioCastService : Service() {
         val projection = getSystemService(MediaProjectionManager::class.java)
             .getMediaProjection(Activity.RESULT_OK, consent) ?: error("Android did not start audio sharing")
         val callback = object : MediaProjection.Callback() {
-            override fun onStop() = requestStop()
+            override fun onStop() = requestStop("Android stopped audio sharing")
         }
         projection.registerCallback(callback, main)
         var record: AudioRecord? = null
@@ -632,9 +686,10 @@ class AudioCastService : Service() {
             record = audio
             audio.startRecording()
             check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Android did not start capturing audio" }
-            return Capture(projection, callback, audio, stream, process, publish) {
+            outio.diagnostics.cast(if (testOnly) "Delay test audio capture started" else "Android audio capture started")
+            return Capture(projection, callback, audio, stream, process, publish) { error ->
                 outio.message("Android audio capture stopped")
-                requestStop()
+                requestStop("Android audio capture stopped: ${error.diagnosticType()}")
             }
         } catch (error: Exception) {
             record?.release()
@@ -658,7 +713,7 @@ class AudioCastService : Service() {
                     setPlaybackToRemote(volume)
                     setSessionActivity(openApp())
                     setCallback(object : MediaSession.Callback() {
-                        override fun onStop() = requestStop()
+                        override fun onStop() = requestStop("Stop requested from Android media controls")
                     }, main)
                     setPlaybackState(PlaybackState.Builder()
                         .setActions(PlaybackState.ACTION_STOP)
@@ -725,9 +780,11 @@ private class Capture(
     val stream: LiveWavServer?,
     process: ((ByteArray, Int) -> Unit)?,
     publish: (ByteArray) -> Unit,
-    onFailure: () -> Unit
+    onFailure: (Exception) -> Unit
 ) : AutoCloseable {
     @Volatile private var closed = false
+    @Volatile var bytesRead = 0L
+        private set
     private val captureThread = thread(name = "Outio audio capture", isDaemon = true) {
         val bytes = ByteArray(4096)
         try {
@@ -735,6 +792,7 @@ private class Capture(
                 val count = recorder.read(bytes, 0, bytes.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) error("AudioRecord read failed ($count)")
                 if (count > 0 && !closed) {
+                    bytesRead += count
                     process?.invoke(bytes, count)
                     publish(bytes.copyOf(count))
                 }
@@ -742,7 +800,7 @@ private class Capture(
         } catch (error: Exception) {
             if (!closed) {
                 android.util.Log.w("Outio", "Capture failed", error)
-                onFailure()
+                onFailure(error)
             }
         }
     }

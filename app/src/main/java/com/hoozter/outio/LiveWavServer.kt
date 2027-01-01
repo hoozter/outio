@@ -3,7 +3,6 @@ package com.hoozter.outio
 import java.io.BufferedInputStream
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -17,18 +16,19 @@ import kotlin.concurrent.thread
 
 internal class LiveWavServer(
     address: Inet4Address,
-    port: Int = 8090,
     private val httpContentType: String = "audio/wav",
-    private val castCors: Boolean = false
+    protocol: CastProtocol? = null,
+    private val diagnostic: ((String) -> Unit)? = null
 ) : AutoCloseable {
+    private val castCors = protocol == CastProtocol.GoogleCast
+    // At 4 KiB per capture read, 96 chunks cover about 2.2 seconds without delaying initial sends.
+    private val clientQueueChunks = if (protocol == CastProtocol.Sonos) 96 else 24
     private val pushed = CopyOnWriteArraySet<(ByteArray) -> Unit>()
     private val slowConnections = java.util.concurrent.atomic.AtomicLong()
     val interruptions: Long get() = slowConnections.get()
 
-    private val listener = ServerSocket().apply {
-        reuseAddress = true
-        bind(InetSocketAddress(address, port))
-    }
+    // Let Android choose a free port, then advertise it in the stream URL.
+    private val listener = ServerSocket(0, 0, address)
     private val sockets = CopyOnWriteArraySet<Socket>()
     private val clients = CopyOnWriteArraySet<Client>()
     private val delivered = ConcurrentHashMap.newKeySet<InetAddress>()
@@ -39,11 +39,12 @@ internal class LiveWavServer(
     @Volatile
     private var allowed = emptySet<InetAddress>()
 
-    private class Client(val socket: Socket) {
-        val chunks = ArrayBlockingQueue<ByteArray>(24)
+    private class Client(val socket: Socket, queueChunks: Int) {
+        val chunks = ArrayBlockingQueue<ByteArray>(queueChunks)
     }
 
     init {
+        reportEvent("Live stream listening at ${address.hostAddress}:${listener.localPort}")
         thread(name = "Outio WAV listener", isDaemon = true, block = ::acceptClients)
     }
 
@@ -52,7 +53,10 @@ internal class LiveWavServer(
             val socket = try {
                 listener.accept()
             } catch (error: java.io.IOException) {
-                if (!listener.isClosed) android.util.Log.w("Outio", "WAV listener stopped", error)
+                if (!listener.isClosed) {
+                    android.util.Log.w("Outio", "WAV listener stopped", error)
+                    reportEvent("Live stream listener failed: ${error.diagnosticType()}")
+                }
                 break
             }
             if (listener.isClosed || socket.inetAddress !in allowed || sockets.size >= 12) {
@@ -71,7 +75,10 @@ internal class LiveWavServer(
     }
 
     fun deliveredTo(address: InetAddress) = address in delivered
+    fun serving(address: InetAddress) = clients.any { it.socket.inetAddress == address && !it.socket.isClosed }
     fun awaitFreshConnection(address: InetAddress) { delivered.remove(address) }
+
+    fun reportEvent(event: String) { diagnostic?.invoke(event) }
 
     fun attach(consumer: (ByteArray) -> Unit) { pushed += consumer }
     fun detach(consumer: (ByteArray) -> Unit) { pushed -= consumer }
@@ -83,12 +90,18 @@ internal class LiveWavServer(
                 slowConnections.incrementAndGet()
                 clients -= client
                 runCatching { client.socket.close() }
+                android.util.Log.w("Outio", "Live WAV connection closed because its receiver fell behind")
+                reportEvent("Closed live stream to ${client.socket.inetAddress.hostAddress}: receiver queue filled")
             }
         }
     }
 
     private fun serve(socket: Socket) {
-        val client = Client(socket)
+        val client = Client(socket, clientQueueChunks)
+        var streaming = false
+        var audioBytes = 0L
+        var silenceBytes = 0L
+        var end = "local socket closed"
         try {
             socket.soTimeout = 2_500
             socket.sendBufferSize = 32_768
@@ -98,6 +111,7 @@ internal class LiveWavServer(
             val output = socket.getOutputStream()
             if (request.size != 3 || request[1] != target || request[0] !in setOf("GET", "HEAD", "OPTIONS")) {
                 output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                reportEvent("Live stream request from ${socket.inetAddress.hostAddress} returned HTTP 404")
                 return
             }
             val cors = if (castCors) "Access-Control-Allow-Origin: *\r\n" +
@@ -114,25 +128,39 @@ internal class LiveWavServer(
             if (range != null && range != "bytes=0-") {
                 output.write(("HTTP/1.1 416 Range Not Satisfiable\r\n" +
                     cors + "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray())
+                reportEvent("Live stream request from ${socket.inetAddress.hostAddress} returned HTTP 416")
                 return
             }
             output.write(("HTTP/1.1 200 OK\r\nContent-Type: $httpContentType\r\n" +
                 cors + "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
             if (request[0] == "HEAD") return
             output.write(wavHeader())
+            streaming = true
+            reportEvent("Receiver ${socket.inetAddress.hostAddress} opened the live stream")
             clients += client
+            var waitingForAudio = false
             while (!socket.isClosed) {
-                val data = client.chunks.poll(3, TimeUnit.SECONDS) ?: break
-                output.write(data)
+                // Give an active capture a little headroom for scheduling jitter. During a pause,
+                // send silence at the PCM rate until real audio arrives or the socket closes.
+                val wait = if (waitingForAudio) SILENCE_INTERVAL_NS else 2 * SILENCE_INTERVAL_NS
+                val data = client.chunks.poll(wait, TimeUnit.NANOSECONDS)
+                waitingForAudio = data == null
+                output.write(data ?: SILENCE)
+                if (data == null) silenceBytes += SILENCE.size else audioBytes += data.size
                 delivered += socket.inetAddress
             }
-        } catch (_: java.io.IOException) {
+        } catch (error: java.io.IOException) {
             // The speaker can reconnect after cancelling a request or losing its Wi-Fi link.
+            if (!socket.isClosed) end = "socket I/O failure (${error.diagnosticType()})"
         } catch (_: IllegalArgumentException) {
             // Incomplete or malformed HTTP request.
         } catch (_: IllegalStateException) {
             // Request exceeds HTTP line or header limits.
         } finally {
+            if (streaming) {
+                reportEvent("Live stream to ${socket.inetAddress.hostAddress} ended: $end; " +
+                    "wrote $audioBytes PCM bytes and $silenceBytes filler bytes")
+            }
             clients -= client
             sockets -= socket
             runCatching { socket.close() }
@@ -150,6 +178,9 @@ internal class LiveWavServer(
         const val SAMPLE_RATE = 44_100
         const val CHANNELS = 2
         const val FRAME_BYTES = CHANNELS * 2
+        private const val SILENCE_FRAMES = 1_024
+        private const val SILENCE_INTERVAL_NS = SILENCE_FRAMES * 1_000_000_000L / SAMPLE_RATE
+        private val SILENCE = ByteArray(SILENCE_FRAMES * FRAME_BYTES)
 
         fun wavHeader(): ByteArray = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray())

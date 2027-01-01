@@ -1,5 +1,6 @@
 package com.hoozter.outio
 
+import org.w3c.dom.Element
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URI
@@ -64,6 +65,38 @@ class SonosController(private val link: WifiLink) {
     fun isPlaying(room: Room) = transportState(room) == "PLAYING"
     fun media(room: Room) = transport(room, "GetMediaInfo")
     fun uri(room: Room) = media(room).value("CurrentURI")
+    fun position(room: Room) = transport(room, "GetPositionInfo")
+
+    internal fun savePlayback(room: Room): SonosPlaybackCapture {
+        val media = media(room)
+        val source = media.value("CurrentURI")
+        val state = transportState(room).takeIf {
+            it in setOf("PLAYING", "PAUSED_PLAYBACK", "STOPPED", "TRANSITIONING", "NO_MEDIA_PRESENT")
+        } ?: "UNKNOWN"
+        val position = position(room)
+        val metadata = listOf(position.value("TrackMetaData"), media.value("CurrentURIMetaData"))
+            .firstNotNullOfOrNull { text ->
+                if (text.startsWith('<')) runCatching { xml(text) }.getOrNull() else null
+            }
+        val bookmark = SonosBookmark(room.name, metadata?.value("album").orEmpty().take(240),
+            metadata?.value("title").orEmpty().take(240),
+            position.value("Track").toIntOrNull()?.takeIf { it > 0 },
+            sonosPosition(position.value("RelTime")))
+        val kind = sonosSourceKind(source, room.id, sonosPosition(position.value("TrackDuration")))
+        val playback = SonosSavedPlayback(bookmark, sonosSourceIdentity(source), trackIdentity(position), state, kind)
+        val sourceMetadata = media.value("CurrentURIMetaData")
+        val replay = if (kind in setOf(SonosSourceKind.DIRECT_TRACK, SonosSourceKind.RADIO) &&
+            source.length <= 8_192 && sourceMetadata.length <= 65_536) {
+            SonosReplaySource(source, sourceMetadata.takeIf { it.startsWith('<') }.orEmpty())
+        } else null
+        return SonosPlaybackCapture(playback, replay)
+    }
+
+    fun trackIdentity(position: Element): String? =
+        position.value("TrackURI").takeIf { it.isNotBlank() && it != "NOT_IMPLEMENTED" }?.let(::sonosSourceIdentity)
+
+    fun seek(room: Room, unit: String, target: String) =
+        transport(room, "Seek", "Unit" to unit, "Target" to target)
 
     fun volume(room: Room) = rendering(room, "GetVolume").value("CurrentVolume").toInt()
     fun muted(room: Room) = rendering(room, "GetMute").value("CurrentMute").let { it == "1" || it == "true" }

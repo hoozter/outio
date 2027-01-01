@@ -13,7 +13,7 @@ enum class CastProtocol(val label: String) {
 sealed interface ReceiverRoute {
     data object Sonos : ReceiverRoute
     data class AirPlay(val port: Int, val features: AirPlayFeatures) : ReceiverRoute
-    data class GoogleCast(val routeId: String) : ReceiverRoute
+    data class GoogleCast(val deviceId: String) : ReceiverRoute
     data class Dlna(val transport: Service, val rendering: Service?, val connection: Service?) : ReceiverRoute {
         data class Service(val type: String, val url: URI)
     }

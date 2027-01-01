@@ -4,7 +4,7 @@
 
 | Field | Value |
 | --- | --- |
-| App name | Outio |
+| App name | outio: Cast Audio to Speakers |
 | Package name | com.hoozter.outio |
 | Developer | hoozter |
 | Category | Music & Audio |
@@ -16,32 +16,29 @@
 
 ## Short description
 
-Cast Android audio to compatible speakers over Wi-Fi.
+Stream Android audio over Wi-Fi to Sonos, AirPlay and DLNA speakers
 
 ## Full description
 
-Play audio from your Android phone on compatible speakers over Wi-Fi.
+Stream audio from your Android apps over Wi-Fi to Sonos, AirPlay, and compatible DLNA speakers. Start a cast in outio, then play music, podcasts, or audiobooks in your usual app.
 
-Connect your phone and speaker to the same network, open Outio, and select where you want the audio to play. Tap Cast and approve Android’s audio-sharing prompt. Then start playback in the app you want to listen to.
+Cast to a Sonos group and control volume for the whole group or each speaker. When you stop casting, outio tries to restore your previous Sonos groups and volume and resume supported playback where you left off.
 
-Use native Sonos groups to play through multiple rooms, adjust individual speaker volumes, and mute the phone’s media audio while casting. Open Sound to adjust the equalizer for a speaker or group and adjust balance for a compatible stereo pair. Outio also supports compatible AirPlay and DLNA receivers. Google Cast support is experimental.
+Adjust EQ and stereo balance, or use Delay test to measure how long audio takes to reach your speaker and compare its available connection methods.
 
-Open Delay test from the menu to measure how long sound takes to reach a speaker. Test one connection method or compare the available methods. Actual delay varies by speaker and method.
+Requires Android 10 or later and a phone and receiver on the same Wi-Fi network. Some apps block audio capture. If you watch video on your phone, sound from the speaker may lag. On Google Cast receivers, the delay can reach several seconds.
 
-Outio requires Android 10 or later. Some apps block audio capture, so playback support depends on the source app as well as the receiver.
+outio is free and open source from hoozter. Report issues at github.com/hoozter/outio/issues or email hello@hoozter.com.
 
-Outio is an early release by hoozter. If you run into a problem, report it at github.com/hoozter/outio/issues or email hello@hoozter.com. Include your Android version, speaker model, and connection method.
-
-## What's new in 0.2.23
+## What's new in 0.2.33
 
 Copy this into the English (United States) release notes field. The [changelog](../CHANGELOG.md) has the longer GitHub release copy.
 
 ```text
 <en-US>
-• Adjust bass, midrange, and treble in Sound. Outio remembers your speaker and group EQ settings. Stereo outputs also have a balance control.
-• Open Delay test from the menu and test one connection method or compare them all.
-• Improved AirPlay startup and volume handling on Sonos.
-• Smaller download, less background speaker polling, and better layout around Android navigation bars and screen cutouts.
+• TalkBack announces speaker selection by name and reads the on/off state of the phone mute and Sonos restore switches.
+• Updated edge-to-edge handling for system bars and display cutouts on Android 15 and later.
+• Updated the build to use a newer R8 optimizer.
 </en-US>
 ```
 
@@ -54,4 +51,4 @@ The phone screenshots are 1080 × 1920 RGB PNGs. Upload them in this order:
 3. [Connection methods](screenshots/connection-method.png). The Sonos and DLNA options for a compatible speaker.
 4. [Delay test](screenshots/cast-delay.png). A selected speaker with options to test one connection method or compare them all.
 
-The [store icon](play-assets/store-icon.png) is 512 × 512 pixels. The [original feature graphic](play-assets/feature-graphic.png) is 1024 × 500 pixels.
+Use the [square fallback icon](play-assets/store-icon.png) for Google Play. Play’s rendering adds an unwanted outline around the transparent round icon. The [round Outio icon](play-assets/store-icon-round.png) is the default wherever its shape renders cleanly. The [original feature graphic](play-assets/feature-graphic.png) is 1024 × 500 pixels.

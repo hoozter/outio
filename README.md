@@ -2,18 +2,16 @@
 
 **Play your Android audio on the speakers you already have.**
 
-Outio sends eligible media audio from your phone to compatible speakers on the same Wi-Fi network. Pick a speaker or Sonos group, tap **Cast**, and approve Android’s audio-sharing prompt. Outio can mute the phone during playback and lets you adjust the speaker volume from the app.
+Outio casts Android media audio over Wi-Fi to Sonos, AirPlay, and DLNA speakers. Select a speaker or Sonos group, tap **Cast**, and approve Android’s audio-sharing prompt. Adjust speaker volume from Outio while you listen.
+
+**Android 10 or later** · [Google Play](https://play.google.com/store/apps/details?id=com.hoozter.outio) · [Signed APKs on GitHub](https://github.com/hoozter/outio/releases)
 
 <p>
-  <img src="docs/screenshots/speaker-group.png" alt="Outio showing a selected speaker group and room volume controls" width="260">
-  <img src="docs/screenshots/cast-delay.png" alt="Outio's Delay test with one speaker selected and a choice of connection methods" width="260">
+  <img src="docs/screenshots/speaker-group.png" alt="Outio showing a selected speaker group and individual volume controls" width="260">
+  <img src="docs/screenshots/cast-delay.png" alt="Outio’s Delay test with one speaker selected and a choice of connection methods" width="260">
 </p>
 
-## Get Outio
-
-Outio runs on Android 10 and later. Get it on [Google Play](https://play.google.com/store/apps/details?id=com.hoozter.outio) or find signed APKs under [Releases](https://github.com/hoozter/outio/releases). Connect your phone and receiver to the same Wi-Fi network before casting.
-
-Outio supports native Sonos groups and compatible AirPlay and DLNA receivers. Google Cast support is experimental. Android lets source apps decide whether their audio can be captured, so some apps and streams cannot be sent through Outio. Audio delay varies by receiver and method.
+Connect your phone and receiver to the same Wi-Fi network. Some apps block Android audio capture. Compatible Google Cast receivers can also play audio, with delays that can reach several seconds.
 
 ## Documentation
 
@@ -26,6 +24,6 @@ Outio supports native Sonos groups and compatible AirPlay and DLNA receivers. Go
 
 ## Feedback
 
-This is an early release. If something goes wrong, [open an issue](https://github.com/hoozter/outio/issues) or email [hello@hoozter.com](mailto:hello@hoozter.com). Include your Android version, speaker model, connection method, and the steps that reproduce the problem.
+Report issues on [GitHub](https://github.com/hoozter/outio/issues) or email [hello@hoozter.com](mailto:hello@hoozter.com). The [troubleshooting guide](docs/usage.md#troubleshooting) explains how to preview and share a diagnostic report.
 
 Outio is made by [hoozter](https://hoozter.com/).

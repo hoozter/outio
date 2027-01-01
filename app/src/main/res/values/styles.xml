@@ -1,7 +1,13 @@
 <resources>
-    <style name="Theme.Outio" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/outio_background</item>
+    <style name="Theme.Outio.Platform" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <style name="Theme.Outio" parent="Theme.Outio.Platform">
+        <item name="android:windowBackground">@color/outio_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">true</item>
     </style>
 </resources>

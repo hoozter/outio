@@ -23,11 +23,24 @@ class LatencyBenchmarkTest {
     }
 
     @Test
+    fun castWindowMeasuresTenSecondsWithoutMistakingItForAFasterRoute() {
+        val delay = 10_000
+        val samples = (0..2_900).map { frame ->
+            val millis = frame * 10
+            val tone = PulseProbe.offsets.any { millis in (it + delay)..(it + delay + 35) }
+            PulseProbe.Point(millis * 1_000_000L, if (tone) 150.0 else 1.0)
+        }
+        assertTrue(PulseProbe.delays(0, samples).isEmpty())
+        assertEquals(List(6) { delay }, PulseProbe.delays(0, samples, PulseProbe.GOOGLE_CAST_MAX_DELAY_MS))
+    }
+
+    @Test
     fun ambientNoiseCannotProduceALatencyResult() {
         val samples = (0..1_500).map { i ->
             PulseProbe.Point(i * 10_000_000L, if (i in 200..204 || i in 740..745) 50.0 else 0.0)
         }
         assertTrue(PulseProbe.delays(0, samples).isEmpty())
+        assertTrue(PulseProbe.delays(0, samples, PulseProbe.GOOGLE_CAST_MAX_DELAY_MS).isEmpty())
     }
 
     @Test

@@ -129,12 +129,14 @@ internal object PulseProbe {
     const val FREQUENCY = 1_600
     const val DURATION_MS = 16_800L
     const val TONE_MS = 150
+    const val DEFAULT_MAX_DELAY_MS = 2_700
+    const val GOOGLE_CAST_MAX_DELAY_MS = 15_000
     val amplitudes = listOf(12_000, 15_000, 18_000)
     val offsets = listOf(1_000, 2_500, 4_450, 6_950, 10_000, 13_450)
 
     data class Point(val nanos: Long, val strength: Double)
 
-    fun delays(origin: Long, points: List<Point>): List<Int> {
+    fun delays(origin: Long, points: List<Point>, maxDelayMs: Int = DEFAULT_MAX_DELAY_MS): List<Int> {
         if (points.size < 60) return emptyList()
         val powers = points.map(Point::strength).sorted()
         val quiet = powers[powers.size / 2]
@@ -158,12 +160,12 @@ internal object PulseProbe {
         }
 
         val matches = onsets.flatMap { heard ->
-            offsets.mapNotNull { sent -> (heard - sent).takeIf { it in 0..2_700 } }
+            offsets.mapNotNull { sent -> (heard - sent).takeIf { it in 0..maxDelayMs } }
         }.map { estimate ->
             offsets.mapNotNull { sent ->
                 onsets.minByOrNull { kotlin.math.abs(it - sent - estimate) }
                     ?.let { it - sent }
-                    ?.takeIf { it in 0..2_700 && kotlin.math.abs(it - estimate) <= 75 }
+                    ?.takeIf { it in 0..maxDelayMs && kotlin.math.abs(it - estimate) <= 75 }
             }
         }
         val ranked = matches.distinct().sortedWith(compareByDescending<List<Int>> { it.size }
@@ -175,10 +177,11 @@ internal object PulseProbe {
 
 internal class AcousticBenchmark(private val phoneAudio: PhoneAudio) {
     @SuppressLint("MissingPermission")
-    suspend fun measure(amplitude: Int): List<Int> {
+    suspend fun measure(amplitude: Int, maxDelayMs: Int = PulseProbe.DEFAULT_MAX_DELAY_MS): List<Int> {
         val window = PulseProbe.WINDOW
         val rate = PulseProbe.RATE
         val duration = PulseProbe.DURATION_MS
+        val listenDuration = duration + (maxDelayMs - PulseProbe.DEFAULT_MAX_DELAY_MS)
         val sine = DoubleArray(window) { sin(2 * PI * PulseProbe.FREQUENCY * it / rate) }
         val cosine = DoubleArray(window) { cos(2 * PI * PulseProbe.FREQUENCY * it / rate) }
         val waveform = ShortArray((rate * duration / 1_000).toInt())
@@ -214,11 +217,11 @@ internal class AcousticBenchmark(private val phoneAudio: PhoneAudio) {
             val output = AudioTimestamp()
             val input = AudioTimestamp()
             val frames = ShortArray(window)
-            val points = ArrayList<PulseProbe.Point>(1_800)
+            val points = ArrayList<PulseProbe.Point>((listenDuration / 10).toInt() + 1)
             var captureFrames = 0L
             var origin = 0L
             var muted = false
-            while (System.nanoTime() - started < duration * 1_000_000) {
+            while (System.nanoTime() - started < listenDuration * 1_000_000) {
                 currentCoroutineContext().ensureActive()
                 val count = mic.read(frames, 0, window, AudioRecord.READ_BLOCKING)
                 check(count == window) { "Microphone read failed ($count)" }
@@ -244,7 +247,7 @@ internal class AcousticBenchmark(private val phoneAudio: PhoneAudio) {
             }
             check(origin != 0L && points.size >= 60) { "Audio timestamps unavailable" }
             check(phoneAudio.isQuiet()) { "Phone audio changed during measurement" }
-            return PulseProbe.delays(origin, points)
+            return PulseProbe.delays(origin, points, maxDelayMs)
         } finally {
             microphone?.release()
             speaker.release()

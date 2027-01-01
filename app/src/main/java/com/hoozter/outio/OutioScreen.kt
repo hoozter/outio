@@ -1,5 +1,9 @@
 package com.hoozter.outio
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -27,6 +31,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,13 +65,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -73,6 +86,9 @@ import kotlin.math.roundToInt
 internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, onWifi: () -> Unit,
                          onTest: (String, String, StreamProfile) -> Unit) {
     var about by rememberSaveable { mutableStateOf(false) }
+    var report by rememberSaveable { mutableStateOf(false) }
+    var showBookmarks by rememberSaveable { mutableStateOf(false) }
+    var restoreBookmarks by rememberSaveable { mutableStateOf(false) }
     var sound by rememberSaveable { mutableStateOf(false) }
     var delayTest by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -102,7 +118,7 @@ internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, on
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        OutioMenu(state.mutePhone, outio::mutePhone, { delayTest = true }, { about = true })
+                        OutioMenu(state, outio::mutePhone, outio::restoreSonos, { delayTest = true }, { about = true })
                         Box(Modifier.weight(1f)) {
                             OutioWordmark(108.dp)
                         }
@@ -110,7 +126,8 @@ internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, on
                     }
                 }
                 item(key = "cast-destination") {
-                    CastDestinationCard(destination, state, outio, onCast, onWifi) { sound = true }
+                    CastDestinationCard(destination, state, outio, onCast, onWifi, onSound = { sound = true },
+                        onRestoreBookmark = { restoreBookmarks = true })
                 }
                 items(available, key = { "room-${it.rooms.first().id}" }) { entry ->
                     if (entry.rooms.size > 1) {
@@ -125,38 +142,85 @@ internal fun OutioScreen(state: OutioState, outio: Outio, onCast: () -> Unit, on
             }
         }
     }
-    if (about) AboutDialog { about = false }
+    val bookmarks = if (about || showBookmarks) remember(outio, about, showBookmarks) {
+        outio.preferences.sonosBookmarks
+    } else emptyList()
+    if (report) DiagnosticReportDialog(outio.diagnostics) { report = false }
+    else if (restoreBookmarks) {
+        SonosBookmarksDialog(state.sonosRestoreNotice?.bookmarks.orEmpty()) { restoreBookmarks = false }
+    }
+    else if (showBookmarks) SonosBookmarksDialog(bookmarks) { showBookmarks = false }
+    else if (about) AboutDialog(onReport = { report = true },
+        onBookmarks = if (bookmarks.isNotEmpty()) ({ showBookmarks = true }) else null
+    ) { about = false }
     if (sound && destination.rooms.isNotEmpty()) CastAudioDialog(state, outio, destination) { sound = false }
 }
 
 @Composable
-private fun OutioMenu(mutePhone: Boolean, onMute: (Boolean) -> Unit, onDelay: () -> Unit,
-                      onAbout: () -> Unit) {
+private fun OutioMenu(state: OutioState, onMute: (Boolean) -> Unit, onRestoreSonos: (Boolean) -> Unit,
+                      onDelay: () -> Unit, onAbout: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) {
             Icon(painterResource(R.drawable.ic_menu), contentDescription = "Menu")
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Text("Delay test") }, onClick = { open = false; onDelay() })
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
-            Text("Settings", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.widthIn(min = 288.dp),
+            offset = DpOffset(0.dp, 6.dp),
+            shape = MaterialTheme.shapes.large
+        ) {
+            OutioMenuItem("Delay test", R.drawable.ic_delay) {
+                open = false
+                onDelay()
+            }
+            OutioMenuItem("About", R.drawable.ic_info) {
+                open = false
+                onAbout()
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            Text("Settings", Modifier.padding(start = 16.dp, top = 6.dp, end = 16.dp),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            DropdownMenuItem(
-                text = { Text("Mute phone while casting") },
-                onClick = { onMute(!mutePhone) },
-                trailingIcon = { Switch(checked = mutePhone, onCheckedChange = null) },
-                modifier = Modifier.semantics {
-                    stateDescription = if (mutePhone) "On" else "Off"
-                }
-            )
-            DropdownMenuItem(text = { Text("About") }, onClick = { open = false; onAbout() })
+            OutioMenuItem("Mute phone while casting", R.drawable.ic_phone_mute,
+                checked = state.mutePhone) { onMute(!state.mutePhone) }
+            OutioMenuItem("Restore Sonos when casting stops", R.drawable.ic_restore,
+                enabled = state.phase == CastPhase.Idle,
+                checked = state.restoreSonos) { onRestoreSonos(!state.restoreSonos) }
         }
     }
 }
 
 @Composable
-private fun AboutDialog(onDismiss: () -> Unit) {
+private fun OutioMenuItem(
+    label: String,
+    @DrawableRes icon: Int,
+    enabled: Boolean = true,
+    checked: Boolean? = null,
+    onClick: () -> Unit
+) {
+    val row = Modifier.heightIn(min = 56.dp)
+    val modifier = if (checked == null) row else row.semantics {
+        role = Role.Switch
+        toggleableState = ToggleableState(checked)
+    }
+    DropdownMenuItem(
+        text = { Text(label, style = MaterialTheme.typography.bodyLarge) },
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        leadingIcon = {
+            Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        },
+        trailingIcon = checked?.let { value ->
+            { Switch(checked = value, onCheckedChange = null, enabled = enabled) }
+        },
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+    )
+}
+
+@Composable
+private fun AboutDialog(onReport: () -> Unit, onBookmarks: (() -> Unit)?, onDismiss: () -> Unit) {
     val uriHandler = LocalUriHandler.current
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -165,6 +229,16 @@ private fun AboutDialog(onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Cast audio from your phone over Wi-Fi to Sonos, AirPlay, DLNA, and Google Cast devices.")
                 Text("Developed by hoozter\nVersion ${BuildConfig.VERSION_NAME}")
+                HorizontalDivider()
+                Text("Support", style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = onReport, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("Diagnostic report")
+                }
+                if (onBookmarks != null) {
+                    TextButton(onClick = onBookmarks, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text("Sonos bookmarks")
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
@@ -173,6 +247,95 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                 Text("Privacy policy")
             }
         }
+    )
+}
+
+@Composable
+private fun SonosBookmarksDialog(bookmarks: List<SonosBookmark>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sonos bookmarks") },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (bookmark in bookmarks) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(bookmark.room, style = MaterialTheme.typography.labelMedium)
+                        if (bookmark.book.isNotBlank()) Text(bookmark.book, style = MaterialTheme.typography.titleSmall)
+                        if (bookmark.title.isNotBlank() && bookmark.title != bookmark.book) Text(bookmark.title)
+                        val place = listOfNotNull(bookmark.track?.let { "Track $it" }, bookmark.position)
+                        if (place.isNotEmpty()) Text(place.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun DiagnosticReportDialog(diagnostics: DiagnosticReport, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var report by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var emailUnavailable by remember { mutableStateOf(false) }
+    val supportEmail = "hello@hoozter.com"
+    val subject = "outio diagnostic report"
+    LaunchedEffect(diagnostics) {
+        report = diagnostics.preview()
+        loading = false
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Diagnostic report") },
+        text = {
+            val preview = report
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (preview == null) {
+                    Text(if (loading) "Loading report…" else "Run a speaker scan or start a cast to create a report.")
+                } else {
+                    Text("This report includes local IP addresses and recent connection events.")
+                }
+                TextButton(onClick = {
+                    val email = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$supportEmail"))
+                        .putExtra(Intent.EXTRA_EMAIL, arrayOf(supportEmail))
+                        .putExtra(Intent.EXTRA_SUBJECT, if (preview == null) "outio support" else subject)
+                    if (preview != null) email.putExtra(Intent.EXTRA_TEXT, preview)
+                    try {
+                        context.startActivity(email)
+                        emailUnavailable = false
+                    } catch (_: ActivityNotFoundException) {
+                        emailUnavailable = true
+                    }
+                }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text("Email $supportEmail")
+                }
+                if (emailUnavailable) {
+                    Text(
+                        if (preview == null) "No email app is available."
+                        else "No email app is available. You can still use Share report.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (preview != null) {
+                    SelectionContainer {
+                        Text(preview, Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                            style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            report?.let { preview ->
+                TextButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, subject)
+                        .putExtra(Intent.EXTRA_TEXT, preview)
+                    context.startActivity(Intent.createChooser(share, null))
+                }) { Text("Share report") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
 
@@ -188,7 +351,8 @@ private fun OutioWordmark(width: Dp) {
 
 @Composable
 private fun CastDestinationCard(destination: RoomDestination, state: OutioState, outio: Outio,
-                                onCast: () -> Unit, onWifi: () -> Unit, onSound: () -> Unit) {
+                                onCast: () -> Unit, onWifi: () -> Unit, onSound: () -> Unit,
+                                onRestoreBookmark: () -> Unit) {
     val hasTarget = destination.rooms.isNotEmpty()
     val live = state.phase == CastPhase.Live || state.phase == CastPhase.Changing
     val enabled = state.phase != CastPhase.Stopping && (state.phase != CastPhase.Idle || state.online && hasTarget)
@@ -216,6 +380,17 @@ private fun CastDestinationCard(destination: RoomDestination, state: OutioState,
         } else {
             destination.rooms.singleOrNull()?.let { RoomRow(it, state, outio, selected = true) }
             CastActions(state, hasTarget, status, enabled, onCast, onWifi, onSound)
+        }
+        if (state.phase == CastPhase.Idle) state.sonosRestoreNotice?.let { notice ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(notice.text, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+                if (notice.bookmarks.isNotEmpty()) {
+                    TextButton(onClick = onRestoreBookmark, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text(if (notice.bookmarks.size == 1) "Open bookmark" else "Open bookmarks")
+                    }
+                }
+            }
         }
     }
 }
@@ -245,6 +420,11 @@ private fun CastActions(state: OutioState, hasTarget: Boolean, status: String?, 
     if (hasTarget && status != null) Text(status, style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (!state.online) TextButton(onClick = onWifi) { Text("Wi-Fi settings") }
+    if (state.online && !state.scanning && state.phase == CastPhase.Idle) {
+        state.discoveryNotice?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
     state.message?.let {
         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
@@ -365,7 +545,7 @@ private fun RoomDetails(room: Room) {
 @Composable
 private fun SelectionSwitch(name: String, selected: Boolean, enabled: Boolean, onSelection: (Boolean) -> Unit) {
     Switch(checked = selected, enabled = enabled, onCheckedChange = onSelection,
-        modifier = Modifier.semantics { contentDescription = "Cast to $name" })
+        modifier = Modifier.semantics { contentDescription = name })
 }
 
 @Composable

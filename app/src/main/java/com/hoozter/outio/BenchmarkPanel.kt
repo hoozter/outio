@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
 
 private const val ALL_METHODS = "allMethods"
 
@@ -235,9 +236,15 @@ private fun ResultLine(result: BenchmarkResult, scale: Int, details: Boolean) {
             median < 60 -> "Small delay"
             median < 125 -> "May be noticeable"
             median < 185 -> "Likely noticeable"
-            else -> "Likely distracting for video"
+            median > 6_000 -> "☕ Coffee tier"
+            median >= 1_000 -> "Severe delay"
+            else -> "Noticeable delay"
         }
-        Text("About $median ms", style = MaterialTheme.typography.headlineMedium)
+        val delay = if (median < 1_000) "$median ms" else remember(median) {
+            val seconds = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 2 }
+            "${seconds.format(median / 1_000.0)} s"
+        }
+        Text("About $delay", style = MaterialTheme.typography.headlineMedium)
         Text(band, style = MaterialTheme.typography.bodyMedium)
         val track = MaterialTheme.colorScheme.outlineVariant
         val accent = MaterialTheme.colorScheme.primary

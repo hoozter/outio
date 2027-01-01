@@ -11,7 +11,8 @@ internal data class PendingCast(
     val uri: String,
     val coordinators: Set<String> = emptySet(),
     val changes: List<GroupChange> = emptyList(),
-    val started: Boolean = false
+    val started: Boolean = false,
+    val restore: SonosRestoreSnapshot? = null
 )
 
 internal class PreferencesManager(context: Context) {
@@ -40,6 +41,21 @@ internal class PreferencesManager(context: Context) {
     var mutePhone: Boolean
         get() = prefs.getBoolean("mutePhone", true)
         set(value) { prefs.edit().putBoolean("mutePhone", value).apply() }
+
+    var restoreSonos: Boolean
+        get() = prefs.getBoolean("restoreSonos", true)
+        set(value) { prefs.edit().putBoolean("restoreSonos", value).apply() }
+
+    var sonosBookmarks: List<SonosBookmark>
+        get() {
+            val saved = JSONArray(prefs.getString("sonosBookmarks", "[]"))
+            return (0 until saved.length()).map { SonosBookmark.decode(saved.getJSONObject(it)) }
+        }
+        set(value) {
+            check(prefs.edit().putString("sonosBookmarks", JSONArray(value.map(SonosBookmark::encode)).toString()).commit()) {
+                "Could not save Sonos bookmarks"
+            }
+        }
 
     var tones: ToneProfiles
         get() {
@@ -88,25 +104,20 @@ internal class PreferencesManager(context: Context) {
             PendingCast(json.getString("uri"), json.getJSONArray("coordinators").strings().toSet(),
                 (0 until changes.length()).map {
                     val change = changes.getJSONObject(it)
-                    GroupChange(change.getString("room"), group(change.getJSONObject("before")),
-                        group(change.getJSONObject("after")))
-                }, json.getBoolean("started"))
+                    GroupChange(change.getString("room"), change.getJSONObject("before").toSonosGroup(),
+                        change.getJSONObject("after").toSonosGroup())
+                }, json.getBoolean("started"), json.optJSONObject("restore")?.let(SonosRestoreSnapshot::decode))
         }
         set(value) {
             val json = value?.let { cast ->
                 JSONObject().put("uri", cast.uri).put("coordinators", JSONArray(cast.coordinators))
                     .put("started", cast.started).put("changes", JSONArray(cast.changes.map {
-                        JSONObject().put("room", it.room).put("before", group(it.before)).put("after", group(it.after))
-                    }))
+                        JSONObject().put("room", it.room).put("before", it.before.toJson()).put("after", it.after.toJson())
+                    })).put("restore", cast.restore?.encode())
             }
             check(prefs.edit().putString("pendingCast", json?.toString()).commit()) { "Could not save Sonos session state" }
         }
 
-    private fun group(json: JSONObject) =
-        SonosGroup(json.getString("coordinator"), json.getJSONArray("members").strings().toSet())
-
-    private fun group(group: SonosGroup) = JSONObject().put("coordinator", group.coordinator)
-        .put("members", JSONArray(group.members))
 }
 
-private fun JSONArray.strings() = (0 until length()).map(::getString)
+internal fun JSONArray.strings() = (0 until length()).map(::getString)

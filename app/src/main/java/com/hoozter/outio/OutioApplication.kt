@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,10 +38,13 @@ internal data class OutioState(
     val active: Set<String> = emptySet(),
     val audio: Map<String, RoomAudio> = emptyMap(),
     val mutePhone: Boolean = true,
+    val restoreSonos: Boolean = true,
     val tones: ToneProfiles = ToneProfiles(),
     val balances: Map<String, Int> = emptyMap(),
     val phase: CastPhase = CastPhase.Idle,
     val message: String? = null,
+    val discoveryNotice: String? = null,
+    val sonosRestoreNotice: SonosRestoreNotice? = null,
     val profile: StreamProfile = StreamProfile.Sonos,
     val liveFormat: String = "",
     val benchmark: BenchmarkReport? = null,
@@ -64,6 +68,8 @@ internal class Outio(app: Application) {
     val preferences = PreferencesManager(app)
     val phoneAudio = PhoneAudio(app, preferences)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val diagnostics = DiagnosticReport(app, scope)
+    val sonosRestore = SonosRestoreRuntime(diagnostics::cast)
     val castLock = Mutex()
     private val volumeLock = Mutex()
     private val discovery = SonosDiscovery(app)
@@ -71,6 +77,7 @@ internal class Outio(app: Application) {
     val googleCast = GoogleCast(app)
     private val _state = MutableStateFlow(OutioState(
         selection = preferences.selection.orEmpty(), mutePhone = preferences.mutePhone,
+        restoreSonos = preferences.restoreSonos,
         profile = preferences.profile, tones = preferences.tones, balances = preferences.balances
     ))
     val state = _state.asStateFlow()
@@ -129,23 +136,33 @@ internal class Outio(app: Application) {
     fun scan(quiet: Boolean = false) {
         val link = WifiLink.current(connectivity)
         if (link == null) {
-            update { it.copy(online = false, scanning = false) }
+            update { it.copy(online = false, scanning = false, discoveryNotice = null) }
+            val trace = DiagnosticTrace(1)
+            trace.record("Discovery could not start: no IPv4 Wi-Fi connection. VPN active=${activeVpn()}")
+            diagnostics.saveScan(trace)
             return
         }
         val previous = state.value
         if (previous.scanning || !_state.compareAndSet(previous, previous.copy(
-                online = true, scanning = true, message = if (quiet) previous.message else null
+                online = true, scanning = true, message = if (quiet) previous.message else null,
+                discoveryNotice = if (quiet) previous.discoveryNotice else null
             ))) return
         scope.launch {
+            val trace = DiagnosticTrace(260)
             try {
+                val properties = connectivity.getLinkProperties(link.network)
+                val prefix = properties?.linkAddresses?.firstOrNull { it.address == link.address }?.prefixLength
+                trace.record("Scan started on ${properties?.interfaceName ?: "Wi-Fi"}, " +
+                    "${link.address.hostAddress}${prefix?.let { "/$it" } ?: ""}, VPN active=${activeVpn()}")
                 val (result, rooms) = coroutineScope {
-                    val air = async { discoveryAttempt("AirPlay") { airPlay.scan(link) } }
-                    val cast = async { discoveryAttempt("Google Cast") { googleCast.scan(link) } }
+                    val air = async { discoveryAttempt("AirPlay", trace) { airPlay.scan(link) } }
+                    val cast = async { discoveryAttempt("Google Cast", trace) { googleCast.scan(link) } }
                     val local = async {
                         try {
-                            Result.success(discovery.scan(link))
+                            Result.success(discovery.scan(link, retrySonos = !quiet, trace))
                         } catch (error: Exception) {
                             if (error is CancellationException) throw error
+                            trace.record("Sonos/UPnP scan failed: ${error.diagnosticType()}")
                             Result.failure(error)
                         }
                     }
@@ -158,8 +175,21 @@ internal class Outio(app: Application) {
                     sonos to mergeReceivers(sonos.rooms, sonos.dlna + other)
                 }
                 val current = WifiLink.current(connectivity)
-                if (current?.network != link.network || current?.address != link.address) return@launch
-                update { it.copy(rooms = rooms, topology = result.topology, scanned = true) }
+                if (current?.network != link.network || current?.address != link.address) {
+                    trace.record("Results discarded because the Wi-Fi link changed during the scan.")
+                    return@launch
+                }
+                rooms.take(40).forEach { room ->
+                    trace.record("Listed receiver at ${room.address.hostAddress}: " +
+                        room.routes.keys.joinToString { it.label })
+                }
+                trace.record("Scan completed with ${rooms.size} visible devices.")
+                val notice = result.sonosIssue?.message ?: if (rooms.isEmpty() && activeVpn()) {
+                    "A VPN is active and may be blocking local discovery."
+                } else null
+                update {
+                    it.copy(rooms = rooms, topology = result.topology, scanned = true, discoveryNotice = notice)
+                }
                 if (state.value.phase == CastPhase.Idle && rooms.isNotEmpty()) {
                     if (preferences.selection == null) {
                         val first = rooms.firstOrNull { CastProtocol.Sonos in it.routes } ?: rooms.first()
@@ -175,16 +205,26 @@ internal class Outio(app: Application) {
                 recover(link)
                 refreshAudio()
             } catch (error: Exception) {
+                trace.record("Scan ended: ${error.diagnosticType()}")
                 failure("Scan for speakers", error)
             } finally {
+                diagnostics.saveScan(trace)
                 update { it.copy(scanning = false) }
             }
         }
     }
 
-    private suspend fun discoveryAttempt(name: String, scan: suspend () -> List<ReceiverEndpoint>): List<ReceiverEndpoint> =
-        try { scan() } catch (error: Exception) {
+    private fun activeVpn() = connectivity.activeNetwork?.let(connectivity::getNetworkCapabilities)
+        ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+
+    private suspend fun discoveryAttempt(
+        name: String, trace: DiagnosticTrace, scan: suspend () -> List<ReceiverEndpoint>
+    ): List<ReceiverEndpoint> =
+        try {
+            scan().also { trace.record("$name discovery found ${it.size} endpoints.") }
+        } catch (error: Exception) {
             if (error is CancellationException) throw error
+            trace.record("$name discovery failed: ${error.diagnosticType()}")
             Log.w("Outio", "$name discovery failed", error)
             emptyList()
         }
@@ -195,7 +235,8 @@ internal class Outio(app: Application) {
             if (state.value.phase != CastPhase.Idle || preferences.pending == null) return
             val controller = SonosController(link)
             attemptSuspend("Finish Sonos cleanup") {
-                SonosSession(controller, state.value.rooms.associateBy(Room::id), preferences).recover()
+                applySonosRestore(SonosSession(controller, state.value.rooms.associateBy(Room::id), preferences,
+                    sonosRestore).recover())
             }
             if (preferences.pending != null) {
                 message("Waiting for a Sonos speaker to reconnect")
@@ -260,6 +301,17 @@ internal class Outio(app: Application) {
         preferences.mutePhone = enabled
         update { it.copy(mutePhone = enabled) }
         service?.applyPhoneMute()
+    }
+
+    fun restoreSonos(enabled: Boolean) {
+        preferences.restoreSonos = enabled
+        update { it.copy(restoreSonos = enabled) }
+    }
+
+    fun applySonosRestore(outcome: SonosRestoreOutcome?) {
+        if (outcome == null) return
+        update { state -> state.copy(topology = state.topology.updatedBy(outcome.groups),
+            sonosRestoreNotice = outcome.notice) }
     }
 
     fun editVolume(id: String) {

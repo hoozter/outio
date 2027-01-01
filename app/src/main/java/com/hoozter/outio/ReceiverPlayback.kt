@@ -30,25 +30,26 @@ internal interface ReceiverPlayback {
     val interruptions: Long get() = 0
     val startupError: String get() = "Receiver did not start playing the live stream"
     suspend fun ready(): Boolean
+    suspend fun connected(): Boolean = ready()
     suspend fun audio(): RoomAudio? = null
     suspend fun volume(value: Int) = Unit
     suspend fun mute(enabled: Boolean) = Unit
     suspend fun close()
 }
 
-internal suspend fun ReceiverPlayback.awaitReady(timeout: Long = 15_000) {
+internal suspend fun ReceiverPlayback.awaitReady(timeout: Long = 15_000, requirePlayback: Boolean = true) {
     val available = withTimeoutOrNull(timeout) {
-        while (!ready()) delay(250)
+        while (!(if (requirePlayback) ready() else connected())) delay(250)
         true
     }
     check(available == true) { startupError }
 }
 
 internal class ReceiverFactory(private val context: Context, private val wifi: WifiLink, private val cast: GoogleCast) {
-    fun server(room: Room, profile: StreamProfile, port: Int = 8090): LiveWavServer {
+    fun server(room: Room, profile: StreamProfile, diagnostic: ((String) -> Unit)? = null): LiveWavServer {
         val route = room.routes[profile.protocol]
         val content = if (route is ReceiverRoute.Dlna) DlnaControl(wifi).contentType(route) else "audio/wav"
-        return LiveWavServer(wifi.address, port, content, castCors = route is ReceiverRoute.GoogleCast)
+        return LiveWavServer(wifi.address, content, profile.protocol, diagnostic)
     }
 
     suspend fun open(room: Room, profile: StreamProfile, stream: LiveWavServer,
@@ -65,10 +66,17 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
             is ReceiverRoute.AirPlay -> airPlay(room, route, stream, profile == StreamProfile.AirPlayFast, title)
             is ReceiverRoute.Dlna -> dlna(room, route, stream, testing, title)
             is ReceiverRoute.GoogleCast -> {
-                val cast = cast.start(route, stream.uri, title)
+                val cast = cast.start(route, stream, title, wifi)
                 object : ReceiverPlayback {
                     override val interruptions get() = stream.interruptions
-                    override suspend fun ready() = stream.deliveredTo(room.address) && cast.playing()
+                    override val startupError get() = if (stream.deliveredTo(cast.address)) {
+                        "Outio sent live audio, but Google Cast did not start playing"
+                    } else {
+                        "Google Cast connected but did not receive live audio from this phone"
+                    }
+                    override suspend fun ready() = stream.deliveredTo(cast.address) && cast.playing()
+                    override suspend fun connected() = stream.serving(cast.address) &&
+                        stream.deliveredTo(cast.address) && cast.connected()
                     override suspend fun audio() = cast.audio()
                     override suspend fun volume(value: Int) = cast.volume(value)
                     override suspend fun mute(enabled: Boolean) = cast.mute(enabled)
@@ -126,6 +134,8 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
         val playback = object : ReceiverPlayback {
             override val interruptions get() = stream.interruptions
             override suspend fun ready() = stream.deliveredTo(room.address) && dlna.state(route) == "PLAYING"
+            override suspend fun connected() = stream.serving(room.address) &&
+                dlna.state(route) in setOf("PLAYING", "TRANSITIONING", "PAUSED_PLAYBACK")
             override suspend fun audio() = dlna.audio(route)
             override suspend fun volume(value: Int) { dlna.volume(route, value) }
             override suspend fun mute(enabled: Boolean) { dlna.mute(route, enabled) }
@@ -164,6 +174,10 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
                 return playback
             } catch (error: Exception) {
                 val busy = error is RtspError && error.code == 453
+                if (error !is CancellationException) {
+                    val reason = if (error is RtspError) "RTSP ${error.code}" else error.diagnosticType()
+                    stream.reportEvent("AirPlay $mode startup failed: $reason")
+                }
                 withContext(NonCancellable) {
                     if (playback != null) {
                         try { playback.close() } catch (cleanup: Exception) { error.addSuppressed(cleanup) }
@@ -223,6 +237,7 @@ internal class ReceiverFactory(private val context: Context, private val wifi: W
             sender.start(session)
             stream.attach(accept)
             android.util.Log.d("OutioAirPlay", "AirPlay ${room.name} using $mode with ${if (usePtp) "PTP" else "NTP"}")
+            stream.reportEvent("AirPlay using $mode with ${if (usePtp) "PTP" else "NTP"} timing")
         } catch (error: Exception) {
             sender.stop()
             session.close()

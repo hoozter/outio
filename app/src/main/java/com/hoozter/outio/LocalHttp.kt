@@ -8,6 +8,8 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 
+internal class ReceiverHttpException(val status: Int, val code: Int?, message: String) : IllegalStateException(message)
+
 internal class LocalHttp(private val link: WifiLink) {
     fun soap(endpoint: URI, type: String, action: String, vararg args: Pair<String, String>): Element {
         val body = buildString {
@@ -53,7 +55,8 @@ internal class LocalHttp(private val link: WifiLink) {
             val response = input.httpBody(fields)
             if (status !in 200..299) {
                 val detail = runCatching { xml(response).value("errorCode") }.getOrDefault("")
-                error("Receiver ${action?.substringAfter('#') ?: "request"} failed ($status${if (detail.isBlank()) "" else "/$detail"})")
+                throw ReceiverHttpException(status, detail.toIntOrNull(),
+                    "Receiver ${action?.substringAfter('#') ?: "request"} failed ($status${if (detail.isBlank()) "" else "/$detail"})")
             }
             response
         }

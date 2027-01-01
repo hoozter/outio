@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -12,8 +11,8 @@ android {
         applicationId = "com.hoozter.outio"
         minSdk = 29
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.2.23"
+        versionCode = 37
+        versionName = "0.2.33"
     }
 
     buildFeatures {
@@ -35,7 +34,7 @@ android {
     }
 }
 
-kotlin { jvmToolchain(17) }
+java { toolchain.languageVersion.set(JavaLanguageVersion.of(17)) }
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
