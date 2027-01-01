@@ -2,6 +2,8 @@
 
 ## Outio 0.2.33
 
+Google Play release · January 1, 2027 (build 37)
+
 - TalkBack announces speaker selection by name and reads the on/off state of the phone mute and Sonos restore switches.
 - Updated edge-to-edge handling for the status bar, navigation bar, and display cutouts on Android 15 and later.
 - Updated the build to Android Gradle Plugin 9.0.1 and its newer R8 optimizer.
@@ -9,17 +11,23 @@
 
 ## Outio 0.2.32
 
+Google Play release · December 30, 2026 (build 36)
+
 - When a Sonos cast ends, Outio restores the previous groups and volume settings and resumes supported playback at the saved position. If playback cannot resume, open the saved bookmark from the notice or from About. You can turn restoration off in the menu.
 - The diagnostic report now shows the support email address and opens a draft with the report included.
 - The main dropdown menu has more space for labels, larger tap targets, and icons for its actions.
 
 ## Outio 0.2.29
 
+Google Play release · December 29, 2026 (build 33)
+
 - Preview and optionally share a diagnostic report from **About**. It includes the latest speaker scan and recent connection events to help troubleshoot missing speakers and interrupted casts.
 - Outio retries Sonos discovery once if the first scan finds no Sonos rooms. When a speaker replies but a follow-up request fails, Outio can show whether it timed out or couldn't read speaker or group information.
 - Delay test results now use clearer severity labels for long audio delays.
 
 ## Outio 0.2.28
+
+Available on Google Play by December 27, 2026 (build 32)
 
 - Fixed a port conflict that could prevent any cast from starting. Outio now uses an available port for each session.
 - Casts stay ready through pauses or while waiting for audio. Native Sonos playback also has more room to recover from a brief stall.
